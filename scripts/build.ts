@@ -79,6 +79,7 @@ const serverEntries = [
 	'src/server/events.ts',
 	'src/server/cli-scan.ts',
 	'src/shared/scan-core.ts',
+	'src/shared/fs-size.ts',
 	'src/shared/types.ts',
 ]
 

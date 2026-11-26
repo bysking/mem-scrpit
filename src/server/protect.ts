@@ -195,8 +195,17 @@ const WIN_HOME_FORBIDDEN = [
   'appdata/local',
   'appdata/roaming',
   'appdata/locallow',
+  'appdata/local/disksweeper',
+  'appdata/local/disksweeper/trash',
   'appdata/local/temp/disk-sweeper-trash',
 ];
+
+/**
+ * Windows 白名单（相对家目录）：位于受保护子树内、但确认可安全清理的路径。
+ * 当前为空：Temp 等目录本身不在 WIN_HOME_FORBIDDEN 内，本来就可删；
+ * 而本工具自管理的废纸篓 %LOCALAPPDATA%\DiskSweeper\Trash 必须始终受保护。
+ */
+const WIN_HOME_ALLOW: string[] = [];
 
 /** 回收站类路径：允许清空其内容，但不允许删目录本身 */
 /**
@@ -276,6 +285,7 @@ export function checkProtected(
         };
       if (p.startsWith(`${h}/`)) {
         const rel = p.slice(h.length + 1);
+        // 不可删清单优先于白名单，白名单永远不会「带走」废纸篓目录
         for (const f of WIN_HOME_FORBIDDEN) {
           // 只挡 AppData 根与关键子目录本身，允许清理其下的 Temp/Cache
           if (rel === f)
@@ -284,6 +294,9 @@ export function checkProtected(
               reason: `受保护的用户目录: ${rawPath}`,
               category: 'user-critical',
             };
+        }
+        for (const f of WIN_HOME_ALLOW) {
+          if (rel === f) return { path: p, reason: null, category: undefined };
         }
       }
     }
@@ -392,8 +405,12 @@ export function describeProtection(
         'pagefile.sys / swapfile.sys / hiberfil.sys / bootmgr',
       ],
       volume: ['任意盘根目录（如 C:\\、D:\\）'],
-      userCritical: ['家目录本身', 'AppData（Local/Roaming/LocalLow 根目录）'],
-      recycle: ['$Recycle.Bin 目录本身（可清空内容）'],
+      userCritical: [
+        '家目录本身',
+        'AppData（Local/Roaming/LocalLow 根目录）',
+        '%LOCALAPPDATA%\\DiskSweeper\\Trash（本工具废纸篓）',
+      ],
+      recycle: ['$Recycle.Bin 目录本身（可清空内容）', '本工具废纸篓目录本身（可清空其内容）'],
     };
   }
   return {

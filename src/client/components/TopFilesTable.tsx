@@ -19,6 +19,8 @@ type Props = {
 	onTrash: (paths: string[]) => void
 	onReveal: (path: string) => void
 	busy: boolean
+	/** 文件名管理器名称（Finder / 资源管理器），用于文案 */
+	fileManager?: string
 	/** 全屏（以全视口高度渲染） */
 	maximized: boolean
 	onToggleMaximize: () => void
@@ -38,6 +40,7 @@ const TopFilesTable: React.FC<Props> = ({
 	onTrash,
 	onReveal,
 	busy,
+	fileManager = '文件管理器',
 	maximized,
 	onToggleMaximize,
 	pageSize,
@@ -162,7 +165,7 @@ const TopFilesTable: React.FC<Props> = ({
 							width: 110,
 							render: (_: unknown, row: TopFileItem) => (
 								<Space size={2}>
-									<Tooltip title="在 Finder 中显示">
+									<Tooltip title={`在 ${fileManager} 中显示`}>
 										<Button type="text" size="small" icon={<ExportOutlined />} onClick={() => onReveal(row.path)} />
 									</Tooltip>
 									<Popconfirm

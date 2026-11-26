@@ -1,5 +1,6 @@
 // CLI 扫描：bun run scan <路径> [深度]
 // 用来在不启动 UI 的情况下验证扫描内核与多线程拆分是否正常。
+import os from 'node:os'
 import path from 'node:path'
 import { startScan } from './scanner'
 import type { TreeNodeData } from '../shared/types'
@@ -29,7 +30,9 @@ const printTree = (n: TreeNodeData, prefix = '', depth = 0, maxDepth = 3, maxLin
 }
 
 // 参数：路径... [--depth N] [--files N]
+// 通过 `disk-sweeper scan <path>` 调用时 argv[0] 是子命令名，要跳过，否则会被当成扫描路径
 const argv = process.argv.slice(2)
+if (argv[0] === 'scan') argv.shift()
 let maxDepth = 8
 let topFiles = 20
 const roots: string[] = []
@@ -39,10 +42,10 @@ for (let i = 0; i < argv.length; i++) {
 	else if (a === '--files' || a === '-f') topFiles = Math.max(1, Number(argv[++i]) || 20)
 	else if (!a.startsWith('--')) roots.push(a)
 }
-if (roots.length === 0) roots.push(process.env.HOME ?? '.')
+if (roots.length === 0) roots.push(process.env.HOME ?? os.homedir() ?? '.')
 
 const t0 = Date.now()
-console.log(`扫描 ${roots.length} 个根，树深度 ${maxDepth}，CPU ${navigator.hardwareConcurrency}\n`)
+console.log(`扫描 ${roots.length} 个根，树深度 ${maxDepth}，CPU ${os.cpus().length}\n`)
 
 startScan(
 	{ roots: roots.map((r) => path.resolve(r)), maxDepth, maxChildren: 200, topFiles, sameDevice: true },

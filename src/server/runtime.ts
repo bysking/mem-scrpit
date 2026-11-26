@@ -6,9 +6,12 @@
 //  * 子进程用 node:child_process    —— Bun 也实现了
 // 所以同一份代码 npx（node）和 bunx（bun）都能跑。
 
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 export const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined'
+
+/** Windows 下不弹黑框（子进程是控制台程序时默认会闪一个窗口） */
+const HIDE = process.platform === 'win32' ? { windowsHide: true } : {}
 
 /** 同步执行外部命令，只取 stdout；失败返回空串（与原来 Bun.spawnSync 的容错语义一致） */
 export function run(cmd: string[], opts: { timeoutMs?: number } = {}): string {
@@ -17,6 +20,7 @@ export function run(cmd: string[], opts: { timeoutMs?: number } = {}): string {
 			encoding: 'utf8',
 			timeout: opts.timeoutMs ?? 15_000,
 			stdio: ['ignore', 'pipe', 'pipe'],
+			...HIDE,
 		})
 		return r.stdout ?? ''
 	} catch {
@@ -29,8 +33,9 @@ export function runFull(cmd: string[], opts: { timeoutMs?: number } = {}): { cod
 	try {
 		const r = spawnSync(cmd[0], cmd.slice(1), {
 			encoding: 'utf8',
-			timeout: opts.timeoutMs ?? 120_000, // osascript 要等用户选完
+			timeout: opts.timeoutMs ?? 120_000, // 选择器要等用户选完
 			stdio: ['ignore', 'pipe', 'pipe'],
+			...HIDE,
 		})
 		return { code: r.status ?? 0, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
 	} catch (e) {
@@ -38,13 +43,22 @@ export function runFull(cmd: string[], opts: { timeoutMs?: number } = {}): { cod
 	}
 }
 
-/** 后台启动一个进程（不等待），用于 open -R 之类 */
-export function spawnDetached(cmd: string[]): void {
+/**
+ * 后台启动一个进程（不等待），用于打开文件管理器/浏览器。
+ * verbatim=true 时不交给 Node 做参数转义，命令行完全按给定字符串拼接
+ * （explorer.exe 的 `/select,"路径"` 必须这样传，否则含空格的路径会被多加一层引号）。
+ */
+export function spawnDetached(cmd: string[], opts: { verbatim?: boolean } = {}): void {
 	try {
-		const { spawn } = require('node:child_process') as typeof import('node:child_process')
-		const child = spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore' })
+		const child = spawn(cmd[0], cmd.slice(1), {
+			detached: true,
+			stdio: 'ignore',
+			...HIDE,
+			...(opts.verbatim ? { windowsVerbatimArguments: true } : {}),
+		})
+		child.on('error', () => undefined) // 打开失败不影响主流程
 		child.unref()
 	} catch {
-		// 忽略：打开 Finder 失败不影响主流程
+		// 忽略：打开文件管理器失败不影响主流程
 	}
 }

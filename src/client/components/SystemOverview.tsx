@@ -13,6 +13,8 @@ type Props = {
 const MemCard: React.FC<{ info: SysInfo }> = ({ info }) => {
 	const m = info.memory
 	const pct = m.total > 0 ? (m.used / m.total) * 100 : 0
+	// Windows 没有 wired / compressed 口径，换成分页文件与可用内存，避免显示两行 0
+	const isWin = info.platform.startsWith('win32')
 	return (
 		<Card
 			size="small"
@@ -36,20 +38,24 @@ const MemCard: React.FC<{ info: SysInfo }> = ({ info }) => {
 					<Statistic title="已用" value={humanSize(m.used)} valueStyle={{ fontSize: 15 }} />
 				</Col>
 				<Col span={8}>
-					<Statistic title="App 内存" value={humanSize(m.appMemory)} valueStyle={{ fontSize: 15 }} />
+					<Statistic title={isWin ? '进程内存' : 'App 内存'} value={humanSize(m.appMemory)} valueStyle={{ fontSize: 15 }} />
 				</Col>
 				<Col span={8}>
-					<Statistic title="压缩" value={humanSize(m.compressed)} valueStyle={{ fontSize: 15 }} />
+					<Statistic title={isWin ? '可用' : '压缩'} value={humanSize(isWin ? m.free : m.compressed)} valueStyle={{ fontSize: 15 }} />
 				</Col>
+				{!isWin && (
+					<Col span={8}>
+						<Statistic title="物理连线" value={humanSize(m.wired)} valueStyle={{ fontSize: 15 }} />
+					</Col>
+				)}
 				<Col span={8}>
-					<Statistic title="物理连线" value={humanSize(m.wired)} valueStyle={{ fontSize: 15 }} />
+					<Statistic title={isWin ? '分页/交换' : '交换区'} value={humanSize(m.swapUsed)} valueStyle={{ fontSize: 15 }} />
 				</Col>
-				<Col span={8}>
-					<Statistic title="交换区" value={humanSize(m.swapUsed)} valueStyle={{ fontSize: 15 }} />
-				</Col>
-				<Col span={8}>
-					<Statistic title="空闲" value={humanSize(m.free)} valueStyle={{ fontSize: 15 }} />
-				</Col>
+				{!isWin && (
+					<Col span={8}>
+						<Statistic title="空闲" value={humanSize(m.free)} valueStyle={{ fontSize: 15 }} />
+					</Col>
+				)}
 			</Row>
 		</Card>
 	)
@@ -147,9 +153,12 @@ const SystemOverview: React.FC<Props> = ({ info, loading, onRefresh }) => {
 					<Typography.Text type="secondary" style={{ fontSize: 12 }}>
 						{info.hostname} · {info.platform} · {info.cpuCount} 核
 					</Typography.Text>
-					<Tag variant="filled" color={info.snapshots.length > 0 ? 'gold' : 'default'}>
-						{`APFS 快照 ${info.snapshots.length}`}
-					</Tag>
+					{/* APFS 快照是 macOS 独有概念，其它平台不显示 */}
+					{info.platform.startsWith('darwin') && (
+						<Tag variant="filled" color={info.snapshots.length > 0 ? 'gold' : 'default'}>
+							{`APFS 快照 ${info.snapshots.length}`}
+						</Tag>
+					)}
 				</Space>
 				<Button size="small" type="text" icon={<ReloadOutlined />} loading={loading} onClick={onRefresh}>
 					刷新
@@ -166,7 +175,7 @@ const SystemOverview: React.FC<Props> = ({ info, loading, onRefresh }) => {
 					<ProcCard info={info} />
 				</Col>
 			</Row>
-			{info.snapshots.length > 0 && (
+			{info.platform.startsWith('darwin') && info.snapshots.length > 0 && (
 				<div style={{ marginTop: 8 }}>
 					<Typography.Text type="secondary" style={{ fontSize: 11 }}>
 						提示：{info.snapshots.length} 个 APFS 本地快照会计入"系统数据"，可用{" "}

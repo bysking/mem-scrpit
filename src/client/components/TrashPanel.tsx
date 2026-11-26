@@ -6,6 +6,9 @@ import { compactSize, shortPath } from '../lib/format'
 
 type Props = {
 	items: TrashEntry[]
+	/** 服务端使用的废纸篓目录（macOS 为 ~/.Trash，Windows 为 %LOCALAPPDATA%\DiskSweeper\Trash） */
+	trashDir?: string
+	platform?: string
 	onRefresh: () => void
 	onRestore: (paths: string[]) => void
 	onPurge: (paths: string[]) => void
@@ -13,25 +16,34 @@ type Props = {
 }
 
 /** 废纸篓面板：本工具删除的内容都进这里，可还原或彻底删除 */
-const TrashPanel: React.FC<Props> = ({ items, onRefresh, onRestore, onPurge, busy }) => {
+const TrashPanel: React.FC<Props> = ({ items, trashDir, platform, onRefresh, onRestore, onPurge, busy }) => {
 	const [selected, setSelected] = React.useState<string[]>([])
 	const [showAll, setShowAll] = React.useState(false)
 
 	const ours = items.filter((i) => i.originalPath)
 	const shown = showAll ? items : ours
+	const isWin = platform === 'win32'
+	const title = isWin ? '废纸篓（本工具管理）' : '废纸篓'
 
 	return (
 		<Card
 			size="small"
 			title={
 				<Space>
-					<span>废纸篓</span>
+					<span>{title}</span>
 					<Tag variant="filled" color="default">
 						{items.length}
 					</Tag>
 					<Tag variant="filled" color="gold">
 						{compactSize(items.reduce((s, i) => s + i.size, 0))}
 					</Tag>
+					{isWin && trashDir && (
+						<Tooltip title={trashDir}>
+							<Tag variant="filled" color="blue" style={{ fontSize: 10 }}>
+								%LOCALAPPDATA%
+							</Tag>
+						</Tooltip>
+					)}
 				</Space>
 			}
 			extra={
@@ -47,6 +59,13 @@ const TrashPanel: React.FC<Props> = ({ items, onRefresh, onRestore, onPurge, bus
 				<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="废纸篓是空的" style={{ padding: 24 }} />
 			) : (
 				<>
+					{isWin && (
+						<div style={{ padding: '8px 12px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+							<Typography.Text type="secondary" style={{ fontSize: 11 }}>
+								Windows 上使用本工具自管理的废纸篓（不进系统回收站），因此这里的条目全部可列出与还原。
+							</Typography.Text>
+						</div>
+					)}
 					{ours.length !== items.length && (
 						<div style={{ padding: '8px 12px' }}>
 							<Typography.Text type="secondary" style={{ fontSize: 12 }}>

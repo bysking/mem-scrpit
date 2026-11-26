@@ -51,6 +51,11 @@ Disk Sweeper ${VERSION} — 本地磁盘扫描 / 清理工具
   npx ${PKG} scan ~/Library/Caches
   bunx ${PKG} scan /Library --depth 5
 
+Windows 提示:
+  路径用反斜杠写法，例如:  ${BIN} scan C:\\Users\\me\\AppData\\Local
+  原生目录/文件选择器由 PowerShell + System.Windows.Forms 提供；
+  删除进本工具自管理的废纸篓 %LOCALAPPDATA%\\DiskSweeper\\Trash（可还原）。
+
 全局安装后可直接用短命令:
   npm i -g ${PKG}
   ${BIN} scan ~/Library/Caches
@@ -94,9 +99,13 @@ if (argv[0] === 'scan') {
 	// 端口被占用时给出可操作提示，而不是抛一堆堆栈
 	server.on('error', (err: NodeJS.ErrnoException) => {
 		if (err.code === 'EADDRINUSE') {
+			const finder =
+				process.platform === 'win32'
+					? `netstat -ano | findstr :${port}`
+					: `lsof -ti:${port}`
 			console.error(`\n  端口 ${port} 已被占用。\n`)
 			console.error(`  换一个端口：  npx ${PKG} --port ${port + 1}`)
-			console.error(`  或查看占用者：lsof -ti:${port} | xargs kill\n`)
+			console.error(`  或查看占用者：${finder}\n`)
 		} else if (err.code === 'EACCES') {
 			console.error(`\n  权限不足，无法监听 ${host}:${port}。试试 > 1024 的端口。\n`)
 		} else {

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import type { ScanOptions, ScanResult } from '../shared/types'
 import { EventHub } from './events'
 import { startScan, type ScanHandle } from './scanner'
-import { collectSysInfo, listTrash } from './system'
+import { collectSysInfo, listTrash, trashDirFor } from './system'
 import { moveToTrash, pickDirectory, pickFiles, purgeTrashEntry, restoreFromTrash, revealInFinder } from './fsops'
 import { checkProtected, describeProtection } from './protect'
 
@@ -159,8 +159,9 @@ const serveStatic = (req: http.IncomingMessage, res: http.ServerResponse, urlPat
 	}
 	const file = path.join(DIST, rel.replace(/^\/+/, '') || 'index.html')
 
-	// 防目录穿越
-	if (!path.resolve(file).startsWith(path.resolve(DIST))) {
+	// 防目录穿越（Windows 路径大小写不敏感，比较前统一小写）
+	const norm = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
+	if (!norm(path.resolve(file)).startsWith(norm(path.resolve(DIST)))) {
 		res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
 		res.end('forbidden')
 		return
@@ -241,7 +242,9 @@ route('GET', '/api/health', ({ res }) =>
 		ok: true,
 		runtime: typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined' ? 'bun' : 'node',
 		node: process.version,
+		platform: process.platform,
 		dist: DIST,
+		trashDir: trashDirFor(os.homedir()),
 		clients: hub.size,
 	}),
 )
@@ -347,8 +350,14 @@ export const startServer = (opts: StartOptions = {}) => {
 			console.log(`\n  Disk Sweeper  →  http://${shown}:${port}\n`)
 			console.log(`  前端资源  ${DIST}`)
 			console.log(`  家目录    ${os.homedir()}`)
+			console.log(`  废纸篓    ${trashDirFor(os.homedir())}`)
 			console.log(`  运行时    ${rt} ${process.version}`)
-			console.log('\n  提示：首次使用原生目录选择器时系统会弹权限请求，请允许「终端」控制 Finder。')
+			if (process.platform === 'darwin') {
+				console.log('\n  提示：首次使用原生目录选择器时系统会弹权限请求，请允许「终端」控制 Finder。')
+			} else if (process.platform === 'win32') {
+				console.log('\n  提示：Windows 原生目录选择器由 PowerShell + System.Windows.Forms 提供，')
+				console.log('        若被安全软件拦截，可直接在输入框里粘贴路径。')
+			}
 			console.log('  按 Ctrl+C 停止服务。\n')
 		}
 	})

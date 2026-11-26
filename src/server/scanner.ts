@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { allocatedBytes, sanitizeSize } from '../shared/fs-size'
 import type {
 	ProgressPayload,
 	ScanOptions,
@@ -47,12 +48,8 @@ const workerEntry = (): URL => {
 	return new URL('./scan-worker.js', here)
 }
 
-/** 分配大小（与 du 口径一致：st_blocks * 512） */
-const allocSize = (st: fs.Stats): number => {
-	const blocks = Number(st.blocks ?? 0)
-	const alloc = blocks > 0 ? blocks * 512 : 0
-	return alloc > 0 ? alloc : Number(st.size ?? 0)
-}
+/** 分配大小（与 du 口径一致：st_blocks * 512，脏值自动回退 st.size，见 shared/fs-size.ts） */
+const allocSize = (st: fs.Stats): number => allocatedBytes(st)
 
 /** 规划出的树：leaf 交给 worker，split 只做汇总 */
 type PlanNode = {
@@ -327,7 +324,8 @@ export function startScan(opts: ScanOptions, jobId: string, onProgress: Progress
 		}
 		const kids = p.children.map(assemble)
 		kids.sort((a, b) => b.size - a.size)
-		const size = p.ownSize + kids.reduce((s, k) => s + k.size, 0)
+		// 汇总兜底：脏值折算回 0，绝不让单个坏数字污染整棵树
+		const size = sanitizeSize(p.ownSize + kids.reduce((s, k) => s + k.size, 0))
 		const files = p.ownFiles + kids.reduce((s, k) => s + k.files, 0)
 		const dirs = 1 + kids.reduce((s, k) => s + k.dirs, 0)
 		return { path: p.path, name: p.name, size, files, dirs, children: kids.slice(0, maxChildren) }

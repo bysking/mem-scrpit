@@ -3,6 +3,8 @@
 本地磁盘扫描 / 清理工具：多线程扫描、目录大小统计、原生目录选择器、删除进废纸篓可还原。
 UI 用 React 19 + antd 6（暗色主题），服务端零运行时依赖（`node:http` + SSE 推送）。
 
+**支持 macOS 与 Windows**：目录/文件选择器、废纸篓（删除/还原/彻底删除）、资源管理器定位都有各自的原生实现。
+
 > 起因：macOS「系统数据」占了 300+ GB，需要先看清楚到底是什么再动手。
 > 顺带保留了 `disk-report.sh` —— 一条命令出报告的纯 shell 版，适合不动前端时快速定位。
 
@@ -19,6 +21,25 @@ npx @bysking/disk-sweeper scan ~/Library/Caches   # 命令行扫描，不开 UI
 ```
 
 安装包**零运行时依赖**（只有一个 389 KB 的 tarball），`npx` 拉下来即用。
+
+### Windows
+
+```powershell
+npx @bysking/disk-sweeper                                  # 起服务并打开浏览器
+npx @bysking/disk-sweeper scan "C:\Users\me\AppData\Local"
+npx @bysking/disk-sweeper scan "D:\" --depth 3
+```
+
+Windows 上的平台差异（与 macOS 对照）：
+
+| 能力 | macOS | Windows |
+| --- | --- | --- |
+| 目录/文件选择器 | `osascript choose folder / choose file` | PowerShell + `System.Windows.Forms`（`FolderBrowserDialog` / `OpenFileDialog`），输出按 UTF-8 解码，中文路径不乱码 |
+| 删除去处 | 系统废纸篓 `~/.Trash` | 本工具自管理的 `%LOCALAPPDATA%\DiskSweeper\Trash`（**不进系统回收站**，因此面板里能列出与还原） |
+| 文件管理器定位 | `open -R`（Finder） | `explorer /select,"路径"`（资源管理器） |
+| 卷容量 / 内存 / 进程 | `df`、`sysctl`、`vm_stat`、`ps` | PowerShell + CIM（`Win32_LogicalDisk` / `Win32_OperatingSystem` / `Get-Process`），只列本地固定磁盘 |
+| APFS 快照 | 支持（`tmutil`） | 不适用，界面上不显示 |
+| 大小口径 | `st_blocks × 512`（与 `du` 一致） | `st_blocks` 通常为 0，退化为文件逻辑大小（与资源管理器「大小」一致） |
 
 全局安装后可以用短命令：
 
@@ -49,18 +70,18 @@ bun run dev
 | 功能 | 说明 |
 | --- | --- |
 | 多线程扫描 | 主线程先按子目录把扫描目标拆成互不重叠的叶子任务（约 `CPU × 4` 个），再交给 `Worker` 池并行跑，大目录也能吃满多核 |
-| 大小口径 | 用 `st_blocks × 512` 统计**磁盘实际占用**，与 `du` 结果一致（不是文件逻辑大小） |
+| 大小口径 | 用 `st_blocks × 512` 统计**磁盘实际占用**，与 `du` 结果一致（不是文件逻辑大小）；Windows 上 `st_blocks` 为 0 时退化为文件逻辑大小 |
 | 目录大小统计 | 树形表格显示每层递归大小、文件数，带相对根目录的占比条；可排序、可勾选 |
 | 大文件排行 | 全局保留最大的 N 个文件（默认 500），按大小排序；分页可选 20/50/100/全部（全部为一次性渲染，适合全屏翻阅） |
 | 全屏查看 | 结果卡片可全屏（`Esc` 或卡片右上角按钮退出），表格滚动区随视口高度自适应，目录树和大文件表都支持 |
 | 删除后保持视图 | 删除条目后原地更新结果（不重扫、不重置展开、不跳页），滚动条位置会恢复到删除前的位置 |
 | 实时进度 | SSE 每 250ms 推送一次：已完成任务数、扫描字节数、文件数、当前正在扫的路径 |
 | 可取消 | `SharedArrayBuffer` 取消标志，worker 在同步 DFS 里也能立刻停下，已扫完的部分保留 |
-| 目录/文件选择 | 调用 macOS 原生 `osascript choose folder / choose file`；也可手输路径或点常用位置 |
-| 删除 | 一律先进 `~/.Trash`（可还原），条目名编码了原路径与时间戳 |
-| 还原 / 彻底删除 | 废纸篓面板里可还原到原位置，或彻底删除 |
-| Finder 显示 | 选中条目后在 Finder 中定位 |
-| 系统概览 | 卷容量、内存（App 内存/压缩/交换区）、内存占用最高的进程、APFS 本地快照数量 |
+| 目录/文件选择 | macOS 用原生 `osascript choose folder / choose file`；Windows 用 PowerShell + `System.Windows.Forms` 的 `FolderBrowserDialog` / `OpenFileDialog`（中文路径不乱码）；也可手输路径或点常用位置 |
+| 删除 | macOS 进 `~/.Trash`；Windows 进本工具自管理的 `%LOCALAPPDATA%\DiskSweeper\Trash`（面板里可列出与还原）。条目名编码了原路径与时间戳；跨盘自动退化为「复制 + 删除」 |
+| 还原 / 彻底删除 | 废纸篓面板里可还原到原位置，或彻底删除；原位置在别的分区时同样走「复制 + 删除」 |
+| 文件管理器定位 | macOS `open -R`（Finder）；Windows `explorer /select,`（资源管理器，含空格/中文路径也能正确定位）；Linux `xdg-open` |
+| 系统概览 | 卷容量、内存、内存占用最高的进程、APFS 本地快照数量（仅 macOS 显示） |
 
 ## 安全策略（系统级路径保护）
 
@@ -85,6 +106,7 @@ bun run dev
 | 卷根目录 | 任意盘根（`C:\`、`D:\`…） |
 | 用户关键目录 | 家目录本身、`AppData`（Local/Roaming/LocalLow 根目录本身） |
 | 回收站 | `$Recycle.Bin` 目录本身（内部条目可清空） |
+| 本工具废纸篓 | `%LOCALAPPDATA%\DiskSweeper\Trash` 目录本身（内部条目可清空，避免「清理」把还原数据一起删掉） |
 
 ### 匹配规则
 
@@ -96,7 +118,8 @@ bun run dev
 
 ### 其它
 
-- 跨卷时 `~/.Trash` 不可用（`EXDEV`），自动回退到该卷的 `.Trashes/<uid>`。
+- 跨卷时 `~/.Trash` 不可用（`EXDEV`）：macOS 回退到该卷的 `.Trashes/<uid>`，Windows / Linux 退化为「先复制进废纸篓，再删除原文件」。
+- Windows 长路径：超过 240 字符的绝对路径在调用 `fs` 时自动补 `\\?\` 前缀，绕过 `MAX_PATH`（260）限制。
 - 前端会在目录树里给受保护路径打「受保护」标记，但**真正的拦截在服务端**。
 - 保护规则有 81 条断言的单测，`prepublishOnly` 会先跑测试再构建，防止规则回归后发版：
 
@@ -129,8 +152,8 @@ src/
     runtime.ts     跨运行时兼容层（子进程等）
     scanner.ts     任务拆分、worker 池调度、结果汇总成树
     scan-worker.ts Worker 线程入口，结果压平成数组回传
-    system.ts      卷/内存/进程/快照/废纸篓信息
-    fsops.ts       原生选择器、删除进废纸篓、还原、彻底删除、Finder
+    system.ts      卷/内存/进程/快照/废纸篓信息（macOS: df/sysctl/vm_stat/ps；Windows: PowerShell + CIM）
+    fsops.ts       原生选择器、删除进废纸篓、还原、彻底删除、文件管理器定位（macOS / Windows 双实现）
     cli-scan.ts    命令行版扫描
   client/
     App.tsx        主界面与状态编排
@@ -170,13 +193,23 @@ bun run scan ~/Library
 bun run scan ~/Library/Caches
 ```
 
-UI 里的「常用位置」标签一键加入：`~/Library`、`~/Library/Caches`、`~/.cache`、`~/.npm`、`~/Downloads`、`/Applications`、`/private/var`、`/Library`。
+UI 里的「常用位置」标签一键加入（按平台自动切换）：
+
+- **macOS**：`~/Library`、`~/Library/Caches`、`~/.cache`、`~/.npm`、`~/Downloads`、`/Applications`、`/private/var`、`/Library`
+- **Windows**：`%LOCALAPPDATA%`、`%LOCALAPPDATA%\Temp`、`%LOCALAPPDATA%\npm-cache`、`%LOCALAPPDATA%\pip`、`~/.cache`、`~/Downloads`、`C:\Program Files`、`C:\Windows\Temp`
+
+```powershell
+# Windows 下的等价用法（PowerShell / CMD 均可）
+npx @bysking/disk-sweeper scan "C:\Users\me\AppData\Local"
+npx @bysking/disk-sweeper scan "D:\" --depth 3
+```
 
 ## 注意
 
 - 大小是**磁盘分配大小**（`st_blocks × 512`），稀疏文件、APFS 克隆、压缩文件的数字与逻辑大小不同，与 `du` 一致但与 Finder「大小」可能不一致。
 - 不跟随符号链接（避免环和重复统计）；`限同卷` 打开时跳过其它设备的子目录。
-- 权限不足的目录会被跳过并计入「读取失败」，扫 `/private/var`、`/Library` 时建议直接用 `sudo bun run start`。
+- 权限不足的目录会被跳过并计入「读取失败」：macOS 扫 `/private/var`、`/Library` 时建议用 `sudo bun run start`；Windows 扫 `C:\Windows` 等目录请以管理员身份启动。
+- Windows 上 `st_blocks` 通常为 0，此时大小口径退化为文件逻辑大小（`st.size`），与资源管理器「大小」一致。
 - APFS 本地快照会计入「系统数据」，回收：`sudo tmutil thinlocalsnapshots / 20 4`。
 
 ## 全屏与滚动保持的实现

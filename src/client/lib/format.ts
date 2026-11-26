@@ -28,11 +28,24 @@ export const shortPath = (p: string, max = 72): string => {
 	return `…${p.slice(-(max - 1))}`
 }
 
-/** 把绝对路径压成 ~ 开头，表格更清爽 */
+/**
+ * 去掉路径末尾的分隔符，但保留盘根（"C:\" 不能变成 "C:"，那是相对路径）。
+ * 同时兼容 / 与 \ 两种分隔符。
+ */
+export const trimPath = (p: string): string => {
+	const v = p.trim()
+	if (/^[A-Za-z]:[\\/]?$/.test(v)) return `${v.slice(0, 2)}\\`
+	const trimmed = v.replace(/[\\/]+$/, '')
+	return trimmed || v
+}
+
+/** 把绝对路径压成 ~ 开头，表格更清爽（Windows 下大小写不敏感） */
 export const tildify = (p: string, home: string): string => {
 	if (!home) return p
-	if (p === home) return '~'
-	if (p.startsWith(home + '/')) return `~${p.slice(home.length)}`
+	const ci = /^[A-Za-z]:/.test(home) || home.includes('\\')
+	const [a, b] = ci ? [p.toLowerCase(), home.toLowerCase()] : [p, home]
+	if (a === b) return '~'
+	if (a.startsWith(b + '/') || a.startsWith(`${b}\\`)) return `~${p.slice(home.length)}`
 	return p
 }
 

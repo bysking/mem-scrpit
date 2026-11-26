@@ -10,6 +10,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { allocatedBytes } from './fs-size'
 import type { TopFileItem } from '../shared/types'
 
 export type ScannedNode = {
@@ -67,12 +68,6 @@ type Ctx = {
 	errorSamples: string[]
 	top: TopFileItem[]
 	topLimit: number
-}
-
-const allocatedBytes = (st: fs.BigIntStats | fs.Stats): number => {
-	const blocks = Number(st.blocks ?? 0)
-	const alloc = blocks > 0 ? blocks * 512 : 0
-	return alloc > 0 ? alloc : Number(st.size ?? 0)
 }
 
 const pushError = (ctx: Ctx, msg: string) => {

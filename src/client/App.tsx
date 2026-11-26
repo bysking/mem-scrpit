@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons'
 import type { ProgressPayload, ScanResult, SysInfo, TrashEntry, TreeNodeData } from '../shared/types'
 import { api, openEvents, type WsMessage, type WsStatus } from './lib/api'
-import { humanCount, humanDuration, humanSize, tildify } from './lib/format'
+import { humanCount, humanDuration, humanSize, tildify, trimPath } from './lib/format'
 import SystemOverview from './components/SystemOverview'
 import LiveScan from './components/LiveScan'
 import DirectoryTreeTable, { type TreeRow } from './components/DirectoryTreeTable'
@@ -190,7 +190,7 @@ const App: React.FC = () => {
 
 	// ---------- 路径选择 ----------
 	const addPath = (p: string) => {
-		const v = p.trim().replace(/\/+$/, '')
+		const v = trimPath(p)
 		if (!v) return
 		setPaths((prev) => (prev.includes(v) ? prev : [...prev, v]))
 	}
@@ -330,21 +330,41 @@ const App: React.FC = () => {
 	const quickPaths = React.useMemo(() => {
 		const home = sys?.home ?? ''
 		if (!home) return []
+		const sep = sys?.platform?.startsWith('win32') ? '\\' : '/'
+		const at = (...parts: string[]): string => `${home}${sep}${parts.join(sep)}`
+
+		// Windows 的目录结构与 macOS 完全不同：用户级缓存基本都在 AppData 下
+		if (sep === '\\') {
+			return [
+				{ label: 'AppData\\Local', path: at('AppData', 'Local'), hint: '用户级缓存/程序数据（大头）' },
+				{ label: 'Temp', path: at('AppData', 'Local', 'Temp'), hint: '临时文件，可安全清理' },
+				{ label: 'Local\\npm-cache', path: at('AppData', 'Local', 'npm-cache'), hint: 'npm 缓存' },
+				{ label: 'Local\\pip', path: at('AppData', 'Local', 'pip'), hint: 'pip 缓存' },
+				{ label: '.cache', path: at('.cache'), hint: 'uv/huggingface/modelscope 模型缓存' },
+				{ label: 'Downloads', path: at('Downloads'), hint: '下载目录' },
+				{ label: 'Program Files', path: 'C:\\Program Files', hint: '已安装程序（删除受保护）' },
+				{ label: 'Windows\\Temp', path: 'C:\\Windows\\Temp', hint: '系统临时目录（需管理员）' },
+			]
+		}
+
 		return [
-			{ label: 'Library', path: `${home}/Library`, hint: '用户级缓存/容器/开发产物' },
-			{ label: 'Caches', path: `${home}/Library/Caches`, hint: '各类 App 缓存' },
-			{ label: '.cache', path: `${home}/.cache`, hint: 'uv/huggingface/modelscope 模型缓存' },
-			{ label: '.npm', path: `${home}/.npm`, hint: 'npm 缓存' },
-			{ label: 'Downloads', path: `${home}/Downloads`, hint: '下载目录' },
+			{ label: 'Library', path: at('Library'), hint: '用户级缓存/容器/开发产物' },
+			{ label: 'Caches', path: at('Library', 'Caches'), hint: '各类 App 缓存' },
+			{ label: '.cache', path: at('.cache'), hint: 'uv/huggingface/modelscope 模型缓存' },
+			{ label: '.npm', path: at('.npm'), hint: 'npm 缓存' },
+			{ label: 'Downloads', path: at('Downloads'), hint: '下载目录' },
 			{ label: '/Applications', path: '/Applications', hint: '已安装 App' },
 			{ label: '/private/var', path: '/private/var', hint: '日志/数据库/swap（需权限）' },
 			{ label: '/Library', path: '/Library', hint: '系统级支持文件' },
 		]
-	}, [sys?.home])
+	}, [sys?.home, sys?.platform])
 
 	// ---------- 渲染 ----------
 	const roots: TreeNodeData[] = result?.roots ?? []
 	const total = result?.totalSize ?? 0
+	// 平台相关文案：文件管理器名称 / 回收站名称
+	const plat = sys?.platform?.split(' ')[0] ?? (navigator.userAgent.includes('Win') ? 'win32' : 'darwin')
+	const fileManagerName = plat === 'win32' ? '资源管理器' : plat === 'darwin' ? 'Finder' : '文件管理器'
 
 	return (
 		<div style={{ padding: 16, minHeight: '100vh', background: '#0f1115' }}>
@@ -385,7 +405,11 @@ const App: React.FC = () => {
 						</Button>
 						<Input
 							style={{ width: 380 }}
-							placeholder="或直接输入路径，如 ~/Library（支持多个，回车添加）"
+							placeholder={
+								plat === 'win32'
+									? '或直接输入路径，如 C:\\Users\\me\\AppData\\Local（支持多个，回车添加）'
+									: '或直接输入路径，如 ~/Library（支持多个，回车添加）'
+							}
 							value={pathInput}
 							onChange={(e) => setPathInput(e.target.value)}
 							onPressEnter={() => {
@@ -494,7 +518,8 @@ const App: React.FC = () => {
 							/>
 						</Space>
 						<Typography.Text type="secondary" style={{ fontSize: 11 }}>
-							提示：扫描 /Users、/ 这类大目录建议线程 8+ 并耐心等待；权限不足的目录会被跳过并计入"读取失败"
+							提示：扫描{plat === 'win32' ? ' C:\\Users 或整盘 C:\\' : ' /Users、/'} 这类大目录建议线程 8+
+							并耐心等待；权限不足的目录会被跳过并计入"读取失败"
 						</Typography.Text>
 					</Space>
 				</Space>
@@ -573,7 +598,7 @@ const App: React.FC = () => {
 									</Typography.Text>
 									<Space size={8}>
 										<Button size="small" icon={<ExportOutlined />} onClick={() => treeRows[0] && reveal(treeRows[0].path)}>
-											在 Finder 显示
+											在{fileManagerName}显示
 										</Button>
 										<Button
 											size="small"
@@ -611,6 +636,7 @@ const App: React.FC = () => {
 							onTrash={confirmTrash}
 							onReveal={reveal}
 							busy={busy}
+							fileManager={fileManagerName}
 							maximized={maximized}
 							onToggleMaximize={() => setMaximized((v) => !v)}
 							pageSize={filePageSize}
@@ -622,6 +648,8 @@ const App: React.FC = () => {
 						<TrashPanel
 							items={trash}
 							busy={busy}
+							trashDir={sys?.trashDir}
+							platform={plat}
 							onRefresh={loadTrash}
 							onRestore={async (list) => {
 								setBusy(true)
@@ -672,7 +700,7 @@ const App: React.FC = () => {
 			)}
 
 			{/* 免责声明 + 系统级保护清单（页面最下方） */}
-			<Disclaimer rules={protection} platform={sys?.platform?.split(' ')[0] ?? 'darwin'} />
+			<Disclaimer rules={protection} platform={plat} />
 		</div>
 	)
 }
