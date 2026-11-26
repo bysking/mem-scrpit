@@ -10,12 +10,13 @@ import {
 	StopOutlined,
 } from '@ant-design/icons'
 import type { ProgressPayload, ScanResult, SysInfo, TrashEntry, TreeNodeData } from '../shared/types'
-import { api, openWs, type WsMessage, type WsStatus } from './lib/api'
+import { api, openEvents, type WsMessage, type WsStatus } from './lib/api'
 import { humanCount, humanDuration, humanSize, tildify } from './lib/format'
 import SystemOverview from './components/SystemOverview'
 import LiveScan from './components/LiveScan'
 import DirectoryTreeTable, { type TreeRow } from './components/DirectoryTreeTable'
 import TopFilesTable from './components/TopFilesTable'
+import Disclaimer, { type ProtectionRules } from './components/Disclaimer'
 import TrashPanel from './components/TrashPanel'
 
 /**
@@ -97,6 +98,8 @@ const App: React.FC = () => {
 	const [fileSel, setFileSel] = React.useState<string[]>([])
 
 	const [trash, setTrash] = React.useState<TrashEntry[]>([])
+	// 服务端返回的受保护路径清单（用于页面底部免责声明展示）
+	const [protection, setProtection] = React.useState<ProtectionRules | null>(null)
 	const [busy, setBusy] = React.useState(false)
 
 	const [wsStatus, setWsStatus] = React.useState<WsStatus>('connecting')
@@ -106,14 +109,16 @@ const App: React.FC = () => {
 	// 大文件表每页条数，0 = 全部（虚拟滚动）
 	const [filePageSize, setFilePageSize] = React.useState(50)
 
-	const wsRef = React.useRef<ReturnType<typeof openWs> | null>(null)
+	const wsRef = React.useRef<ReturnType<typeof openEvents> | null>(null)
 	const jobRef = React.useRef<string | null>(null)
 
 	// ---------- 数据加载 ----------
 	const loadSys = React.useCallback(async () => {
 		setSysLoading(true)
 		try {
-			setSys(await api.sysinfo())
+			const [info, prot] = await Promise.all([api.sysinfo(), api.protection().catch(() => null)])
+			setSys(info)
+			if (prot) setProtection({ platform: prot.platform, ...prot.rules })
 		} catch (e) {
 			message.error(`读取系统信息失败: ${(e as Error).message}`)
 		} finally {
@@ -147,7 +152,7 @@ const App: React.FC = () => {
 
 	// ---------- WebSocket ----------
 	React.useEffect(() => {
-		const ws = openWs(
+		const ws = openEvents(
 			(msg: WsMessage) => {
 				if (msg.type === 'progress') {
 					if (jobRef.current && msg.jobId === jobRef.current) setProgress(msg.payload)
@@ -666,11 +671,8 @@ const App: React.FC = () => {
 				)
 			)}
 
-			<div style={{ marginTop: 12, color: '#5c6370', fontSize: 11, lineHeight: 1.8 }}>
-				<div>· 删除操作一律先进废纸篓（~/.Trash），可在「废纸篓」页还原，确认真要清理后再彻底删除。</div>
-				<div>· 系统目录（/System、/usr、/private/var/db 等）以及 ~/.ssh、Keychains 会被服务端拒绝删除。</div>
-				<div>· 大小按磁盘实际占用块统计（与 du 一致），不是文件逻辑大小。</div>
-			</div>
+			{/* 免责声明 + 系统级保护清单（页面最下方） */}
+			<Disclaimer rules={protection} platform={sys?.platform?.split(' ')[0] ?? 'darwin'} />
 		</div>
 	)
 }

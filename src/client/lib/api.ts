@@ -20,6 +20,11 @@ async function get<T>(url: string): Promise<T> {
 
 export const api = {
 	sysinfo: () => get<SysInfo>('/api/sysinfo'),
+	/** 受保护路径清单（页面底部免责声明展示用） */
+	protection: () =>
+		get<{ platform: string; rules: { system: string[]; volume: string[]; userCritical: string[]; recycle: string[] } }>(
+			'/api/protection',
+		),
 	trash: () => get<{ items: TrashEntry[] }>('/api/trash'),
 	pickDirectory: (prompt?: string) =>
 		post<{ path: string | null; cancelled: boolean; error?: string }>('/api/pick/directory', { prompt }),
@@ -35,53 +40,63 @@ export const api = {
 	reveal: (path: string) => post<FileOpResult>('/api/ops/reveal', { path }),
 }
 
-/** WebSocket 通道：扫描进度与结果由服务端推送 */
+/** 实时事件通道（SSE）：扫描进度与结果由服务端推送 */
 export type WsMessage =
 	| { type: 'hello'; home: string; cwd: string }
 	| { type: 'progress'; jobId: string; payload: ProgressPayload }
 	| { type: 'done'; jobId: string; payload: ScanResult }
-	| { type: 'trashChanged' }
+	| { type: 'trashChanged'; count?: number }
 
 export type WsStatus = 'connecting' | 'open' | 'closed' | 'error'
 
-export function openWs(onMessage: (m: WsMessage) => void, onStatus: (s: WsStatus) => void) {
-	let ws: WebSocket | null = null
-	let retry = 0
+/**
+ * 订阅服务端事件流。
+ *
+ * 早先用 WebSocket，但 Node 没有内置 WS 服务端；SSE（EventSource）是 HTTP 原生能力，
+ * 零依赖且自带断线重连，正好够用（只需服务端 → 客户端单向推送）。
+ */
+export function openEvents(onMessage: (m: WsMessage) => void, onStatus: (s: WsStatus) => void) {
+	let es: EventSource | null = null
 	let closedByUser = false
 
 	const connect = () => {
-		const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-		ws = new WebSocket(`${proto}://${location.host}/ws`)
+		if (closedByUser) return
 		onStatus('connecting')
-		ws.onopen = () => {
-			retry = 0
-			onStatus('open')
+		es = new EventSource('/api/events')
+
+		es.onopen = () => onStatus('open')
+		es.onerror = () => {
+			// EventSource 会自动重连（readyState=CONNECTING），这里只反映状态
+			onStatus(es?.readyState === EventSource.CLOSED ? 'error' : 'closed')
 		}
-		ws.onclose = () => {
-			onStatus('closed')
-			if (!closedByUser) {
-				retry = Math.min(retry + 1, 6)
-				setTimeout(connect, 400 * retry)
-			}
+
+		const bind = (type: string) => {
+			es?.addEventListener(type, (ev) => {
+				try {
+					const payload = JSON.parse((ev as MessageEvent).data)
+					onMessage({ type, ...payload } as WsMessage)
+				} catch {
+					/* 忽略无法解析的消息 */
+				}
+			})
 		}
-		ws.onerror = () => onStatus('error')
-		ws.onmessage = (e) => {
-			try {
-				onMessage(JSON.parse(e.data) as WsMessage)
-			} catch {
-				/* 忽略非 JSON 消息 */
-			}
-		}
+		for (const t of ['hello', 'progress', 'done', 'trashChanged']) bind(t)
 	}
+
 	connect()
 
 	return {
 		close: () => {
 			closedByUser = true
-			ws?.close()
+			es?.close()
 		},
+		/** 兼容旧调用点：取消扫描走普通 POST，不再需要长连接 */
 		cancel: (jobId: string) => {
-			if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel', jobId }))
+			void fetch('/api/cancel', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ jobId }),
+			}).catch(() => undefined)
 		},
 	}
 }

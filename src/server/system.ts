@@ -3,15 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ProcessInfo, SysInfo, TrashEntry, VolumeInfo } from '../shared/types'
+import { run } from './runtime'
 
-const sh = (cmd: string[]): string => {
-	try {
-		const r = Bun.spawnSync(cmd, { stdout: 'pipe', stderr: 'pipe' })
-		return r.stdout?.toString() ?? ''
-	} catch {
-		return ''
-	}
-}
+const sh = (cmd: string[]): string => run(cmd)
 
 /** macOS 上 "系统数据" 基本都落在数据卷，统计以它为准 */
 export const dataRoot = (): string => (fs.existsSync('/System/Volumes/Data') ? '/System/Volumes/Data' : '/')

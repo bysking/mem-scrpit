@@ -1,6 +1,6 @@
 import React from 'react'
 import { Table, Tag, Tooltip, Progress, Typography, Space } from 'antd'
-import { FolderFilled, FileFilled } from '@ant-design/icons'
+import { FolderFilled, FileFilled, SafetyCertificateFilled } from '@ant-design/icons'
 import type { TreeNodeData } from '../../shared/types'
 import { compactSize, humanCount, tableBodyHeight, tildify } from '../lib/format'
 import { useTableScrollMemory } from '../lib/useTableScroll'
@@ -61,6 +61,39 @@ const SizeBar: React.FC<{ size: number; total: number }> = ({ size, total }) => 
 	)
 }
 
+
+/**
+ * 客户端保护判定（仅用于 UI 提示，真正的拦截在服务端）。
+ * 与服务端 protect.ts 保持同源思路：归一化 + 边界匹配，但只覆盖最常见的几类。
+ */
+const isLikelyProtected = (p: string, home: string): string | null => {
+	const s = p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+	const root = s.length <= 1 || /^[a-z]:$/.test(s)
+	if (root) return '卷根目录'
+	const sysPrefix = [
+		'/system', '/usr/bin', '/usr/sbin', '/usr/lib', '/usr/libexec', '/usr/share',
+		'/bin', '/sbin', '/private/etc', '/private/var/db', '/private/var/vm',
+		'/library/extensions', '/library/apple',
+		'/windows', '/program files', '/program files (x86)', '/programdata',
+		'/recovery', '/boot', '/efi', '/system volume information', '/$recycle.bin',
+	]
+	const bare = s.replace(/^[a-z]:/, '')
+	for (const pre of sysPrefix) {
+		if (bare === pre || bare.startsWith(pre + '/')) return '系统目录'
+	}
+	const exact = ['/system', '/library', '/applications', '/users', '/private', '/usr', '/volumes', '/windows']
+	if (exact.includes(bare)) return '系统级目录'
+	if (home) {
+		const h = home.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+		if (s === h) return '家目录'
+		if (s === h + '/library') return '整个 ~/Library'
+		for (const f of ['library/keychains', 'library/containers', 'library/mobile documents', '.ssh', 'appdata', 'appdata/local', 'appdata/roaming']) {
+			if (s === h + '/' + f) return '用户关键目录'
+		}
+	}
+	return null
+}
+
 const columns = (home: string, total: number) => [
 	{
 		title: '名称',
@@ -82,6 +115,17 @@ const columns = (home: string, total: number) => [
 						文件
 					</Tag>
 				)}
+				{(() => {
+					const why = isLikelyProtected(row.path, home)
+					if (!why) return null
+					return (
+						<Tooltip title={`${why}：系统级保护，删除会被拒绝`}>
+							<Tag variant="filled" color="gold" icon={<SafetyCertificateFilled />} style={{ fontSize: 10, lineHeight: '16px', margin: 0 }}>
+								受保护
+							</Tag>
+						</Tooltip>
+					)
+				})()}
 			</Space>
 		),
 	},

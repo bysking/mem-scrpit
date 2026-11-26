@@ -10,6 +10,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Worker } from 'node:worker_threads'
 import type {
 	ProgressPayload,
 	ScanOptions,
@@ -20,6 +21,31 @@ import type {
 	WorkerNode,
 	WorkerTaskMsg,
 } from '../shared/types'
+
+/**
+ * 解析 worker 脚本路径。
+ *
+ * 坑：Bun.build 可能把本模块内联进入口（如 cli.js），此时 `import.meta.url`
+ * 指向的是入口所在目录（dist/），而不是 dist/server/。所以不能只用
+ * `new URL('./scan-worker.js', import.meta.url)`，要多探几个候选目录。
+ *
+ * 支持两种运行方式：
+ *  1. 直接跑源码（bun start / node --experimental-strip-types）→ scan-worker.ts
+ *  2. 打包后 → scan-worker.js（与入口同目录或 server/ 子目录）
+ */
+const workerEntry = (): URL => {
+	const here = import.meta.url
+	const names = ['scan-worker.js', 'scan-worker.ts', 'scan-worker.mjs', 'scan-worker.cjs']
+	// 相对当前模块 → 相对入口 → 常见包布局
+	const bases = [here, new URL('./server/', here), new URL('./dist/server/', here), new URL('../dist/server/', here)]
+	for (const base of bases) {
+		for (const n of names) {
+			const candidate = new URL(n, base)
+			if (fs.existsSync(candidate)) return candidate
+		}
+	}
+	return new URL('./scan-worker.js', here)
+}
 
 /** 分配大小（与 du 口径一致：st_blocks * 512） */
 const allocSize = (st: fs.Stats): number => {
@@ -354,8 +380,9 @@ export function startScan(opts: ScanOptions, jobId: string, onProgress: Progress
 	}
 
 	// ---------- 3. 启动 worker ----------
+	const entry = workerEntry()
 	for (let i = 0; i < workers; i++) {
-		const worker = new Worker(new URL('./scan-worker.ts', import.meta.url))
+		const worker = new Worker(entry, { stdout: false, stderr: false })
 		const slot: Slot = {
 			worker,
 			busy: false,
@@ -365,8 +392,7 @@ export function startScan(opts: ScanOptions, jobId: string, onProgress: Progress
 		slots.push(slot)
 		worker.postMessage({ type: 'init', buffer: cancelBuf })
 
-		worker.onmessage = (e: MessageEvent) => {
-			const msg = e.data as WorkerOutMsg
+		worker.on('message', (msg: WorkerOutMsg) => {
 			if (msg.type === 'progress') {
 				slot.stats.dirs = msg.dirs
 				slot.stats.files = msg.files
@@ -408,9 +434,9 @@ export function startScan(opts: ScanOptions, jobId: string, onProgress: Progress
 			emitProgress()
 
 			if (aborted || doneTasks >= jobs.length) finish()
-		}
+		})
 
-		worker.onerror = (err) => {
+		worker.on('error', (err: Error) => {
 			errorTotal++
 			writeErr(`worker error: ${err.message}`)
 			const failed = slot.task
@@ -424,7 +450,23 @@ export function startScan(opts: ScanOptions, jobId: string, onProgress: Progress
 			}
 			assign(slot)
 			if (aborted || doneTasks >= jobs.length || !slots.some((s) => s.busy)) finish()
-		}
+		})
+
+		worker.on('exit', (code) => {
+			// 异常退出（且任务还没落地）时同样按失败处理，避免主线程永远等不到结果
+			if (!finished && slot.busy && code !== 0) {
+				errorTotal++
+				writeErr(`worker exited with code ${code}`)
+				const failed = slot.task
+				slot.busy = false
+				slot.task = null
+				if (failed) {
+					results.set(failed.plan.path, { path: failed.plan.path, name: failed.plan.name, size: 0, files: 0, dirs: 0, children: [] })
+					doneTasks++
+				}
+				if (aborted || doneTasks >= jobs.length || !slots.some((s) => s.busy)) finish()
+			}
+		})
 
 		assign(slot)
 	}

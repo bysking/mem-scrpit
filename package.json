@@ -1,24 +1,65 @@
 {
   "name": "@bysking/disk-sweeper",
   "version": "1.0.0",
-  "private": true,
+  "description": "本地磁盘扫描 / 清理工具：多线程扫描目录大小、可视化大文件、删除进废纸篓可还原。npx 一行启动。",
   "type": "module",
+  "bin": {
+    "disk-sweeper": "dist/cli.js"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "main": "dist/cli.js",
+  "exports": {
+    ".": "./dist/cli.js",
+    "./server": "./dist/server/index.js",
+    "./scanner": "./dist/server/scanner.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "scripts": {
-    "dev": "bun run scripts/dev.ts",
-    "start": "bun run src/server/index.ts",
     "build": "bun run scripts/build.ts",
-    "scan": "bun run src/server/cli-scan.ts"
+    "prepublishOnly": "bun run scripts/build.ts",
+    "start": "bun run src/cli.ts",
+    "dev": "bun run scripts/build.ts --dev && bun run src/cli.ts --no-open",
+    "scan": "bun run src/server/cli-scan.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
-  "dependencies": {
-    "@ant-design/icons": "^6.3.4",
-    "antd": "^6.7.2",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+  "keywords": [
+    "disk",
+    "disk-usage",
+    "cleanup",
+    "@bysking/disk-sweeper",
+    "disk-sweeper",
+    "disk-clean",
+    "bysking"
+  ],
+  "author": "bysking",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bysking/disk-sweeper.git"
   },
+  "bugs": {
+    "url": "https://github.com/bysking/disk-sweeper/issues"
+  },
+  "homepage": "https://github.com/bysking/disk-sweeper#readme",
+  "dependencies": {},
   "devDependencies": {
+    "@ant-design/icons": "^6.3.4",
     "@types/bun": "^1.4.5",
     "@types/react": "^19.3.2",
     "@types/react-dom": "^19.3.0",
+    "antd": "^6.7.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2"
   }
 }

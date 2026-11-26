@@ -9,69 +9,28 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { FileOpResult } from '../shared/types'
+import { checkProtected } from './protect'
+import { runFull, spawnDetached } from './runtime'
 import { safeEncode, trashDirFor } from './system'
-
-const FORBIDDEN_EXACT = new Set([
-	'/',
-	'/System',
-	'/Library',
-	'/Users',
-	'/private',
-	'/Applications',
-	'/bin',
-	'/sbin',
-	'/usr',
-	'/etc',
-	'/var',
-	'/tmp',
-	'/opt',
-	'/cores',
-	'/System/Volumes/Data',
-	'/System/Volumes/Data/Users',
-	'/System/Volumes/Data/Library',
-	'/System/Volumes/Data/Applications',
-	'/System/Volumes/Data/private',
-	'/System/Volumes/Data/System',
-])
-
-const SYS_ROOT_PREFIX = ['/System/', '/bin/', '/sbin/', '/usr/', '/etc/', '/var/db/', '/private/var/db/', '/private/var/vm/']
 
 const absPath = (p: string): string => {
 	const abs = path.resolve(p)
 	return abs.length > 1 ? abs.replace(/\/+$/, '') : abs
 }
 
-/** 返回拒绝原因，null 表示允许删除 */
+/**
+ * 删除前的统一保护检查（跨 macOS / Windows）。
+ * 规则集中在 server/protect.ts，这里只补「路径是否真实存在」。
+ */
 export function guard(p: string): string | null {
-	const abs = absPath(p)
-	let st: fs.Stats
-	try {
-		st = fs.lstatSync(abs)
-	} catch {
-		return `路径不存在: ${abs}`
-	}
-	if (abs === '/') return '不能删除卷根目录'
-	if (FORBIDDEN_EXACT.has(abs)) return `系统级关键目录，拒绝删除: ${abs}`
-	for (const pre of SYS_ROOT_PREFIX) {
-		if (abs.startsWith(pre)) return `系统目录受保护: ${abs}`
-	}
-	const home = path.resolve(os.homedir())
-	if (abs === home) return '不能删除整个家目录'
-	const homeForbidden = ['.ssh', 'Library/Keychains', 'Library/Mobile Documents', 'Library/Containers', '.Trash', 'Library/CloudStorage']
-	for (const f of homeForbidden) {
-		if (abs === path.join(home, f)) return `受保护的家目录项: ${abs}`
-	}
-	if (!st) return 'lstat 失败'
-	return null
+	const r = checkProtected(absPath(p))
+	return r.reason
 }
 
 const runOsa = (script: string): { out: string; err: string; code: number } => {
-	try {
-		const r = Bun.spawnSync(['osascript', '-e', script], { stdout: 'pipe', stderr: 'pipe' })
-		return { out: r.stdout?.toString() ?? '', err: r.stderr?.toString() ?? '', code: r.exitCode ?? 0 }
-	} catch (e) {
-		return { out: '', err: (e as Error).message, code: 1 }
-	}
+	// osascript 要等用户在弹出的选择框里点完，所以超时放宽到 10 分钟
+	const r = runFull(['osascript', '-e', script], { timeoutMs: 600_000 })
+	return { out: r.stdout, err: r.stderr, code: r.code }
 }
 
 export function pickDirectory(prompt = '选择要分析的目录'): { path: string | null; cancelled: boolean; error?: string } {
@@ -219,11 +178,7 @@ export function purgeTrashEntry(trashPath: string): FileOpResult {
 
 export function revealInFinder(p: string): FileOpResult {
 	const abs = absPath(p)
-	try {
-		if (!fs.existsSync(abs)) return { path: p, ok: false, message: '路径不存在' }
-		Bun.spawnSync(['open', '-R', abs], { stdout: 'pipe', stderr: 'pipe' })
-		return { path: abs, ok: true }
-	} catch (e) {
-		return { path: p, ok: false, message: (e as Error).message }
-	}
+	if (!fs.existsSync(abs)) return { path: p, ok: false, message: '路径不存在' }
+	spawnDetached(['open', '-R', abs])
+	return { path: abs, ok: true }
 }
