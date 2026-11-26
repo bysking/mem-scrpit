@@ -2,16 +2,20 @@ import React from 'react'
 import { Table, Tag, Tooltip, Progress, Typography, Space } from 'antd'
 import { FolderFilled, FileFilled } from '@ant-design/icons'
 import type { TreeNodeData } from '../../shared/types'
-import { compactSize, humanCount, tildify } from '../lib/format'
+import { compactSize, humanCount, tableBodyHeight, tildify } from '../lib/format'
+import { useTableScrollMemory } from '../lib/useTableScroll'
 
 type Row = TreeNodeData & { key: string; isFile: boolean }
 
 type Props = {
 	roots: TreeNodeData[]
 	home: string
+	/** 每次新扫描变化一次；只有它变了才重置展开状态，删除单项不重置 */
+	scanId: string
 	selectedKeys: React.Key[]
 	onSelect: (keys: React.Key[], rows: Row[]) => void
 	rootTotal: number
+	maximized?: boolean
 }
 
 /** 按路径生成稳定 key；叶子文件节点没有 children 且 dirs=0 */
@@ -25,7 +29,7 @@ const toRows = (nodes: TreeNodeData[], parentKey = ''): Row[] =>
 		return row
 	})
 
-/** 收集前 n 层的 key，用于新结果自动展开 */
+/** 收集前 n 层的 key，用于新扫描自动展开 */
 const collectTopKeys = (rows: Row[], depth: number, out: string[] = []): string[] => {
 	if (depth <= 0) return out
 	for (const r of rows) {
@@ -115,37 +119,45 @@ const columns = (home: string, total: number) => [
 	},
 ]
 
-const DirectoryTreeTable: React.FC<Props> = ({ roots, home, selectedKeys, onSelect, rootTotal }) => {
+const DirectoryTreeTable: React.FC<Props> = ({ roots, home, scanId, selectedKeys, onSelect, rootTotal, maximized }) => {
 	const rows = React.useMemo(() => toRows(roots), [roots])
 	const [expanded, setExpanded] = React.useState<React.Key[]>([])
 
-	// 结果变化时重置展开状态（根 + 第一层），否则新扫描不会自动展开
+	// 只在「新一次扫描」时重置展开状态。
+	// 之前依赖 rows 的话，删掉一个条目就会把展开收起，滚动位置也跟着跳。
 	React.useEffect(() => {
-		setExpanded(collectTopKeys(rows, 2))
-	}, [rows])
+		setExpanded(collectTopKeys(toRows(roots), 2))
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [scanId])
+
+	const wrapRef = React.useRef<HTMLDivElement>(null)
+	// 删除后行数变化 + 全屏切换，两种情况下都要把滚动位置接回去
+	useTableScrollMemory(wrapRef, rows.length, maximized)
 
 	return (
-		<Table<Row>
-			size="small"
-			bordered={false}
-			rowKey="key"
-			columns={columns(home, rootTotal)}
-			dataSource={rows}
-			expandable={{
-				expandedRowKeys: expanded,
-				onExpandedRowsChange: (keys) => setExpanded([...keys]),
-				indentSize: 16,
-				rowExpandable: (row) => !row.isFile && (row.children?.length ?? 0) > 0,
-			}}
-			pagination={false}
-			scroll={{ y: 'max(220px, calc(100vh - 520px))' }}
-			rowSelection={{
-				selectedRowKeys: selectedKeys,
-				onChange: (keys, selectedRows) => onSelect(keys, selectedRows as Row[]),
-				checkStrictly: true,
-			}}
-			onRow={(row) => ({ title: row.path })}
-		/>
+		<div ref={wrapRef}>
+			<Table<Row>
+				size="small"
+				bordered={false}
+				rowKey="key"
+				columns={columns(home, rootTotal)}
+				dataSource={rows}
+				expandable={{
+					expandedRowKeys: expanded,
+					onExpandedRowsChange: (keys) => setExpanded([...keys]),
+					indentSize: 16,
+					rowExpandable: (row) => !row.isFile && (row.children?.length ?? 0) > 0,
+				}}
+				pagination={false}
+				scroll={{ y: tableBodyHeight(maximized, selectedKeys.length > 0 ? 40 : 0) }}
+				rowSelection={{
+					selectedRowKeys: selectedKeys,
+					onChange: (keys, selectedRows) => onSelect(keys, selectedRows as Row[]),
+					checkStrictly: true,
+				}}
+				onRow={(row) => ({ title: row.path })}
+			/>
+		</div>
 	)
 }
 

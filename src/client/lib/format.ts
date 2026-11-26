@@ -35,3 +35,13 @@ export const tildify = (p: string, home: string): string => {
 	if (p.startsWith(home + '/')) return `~${p.slice(home.length)}`
 	return p
 }
+
+/**
+ * 表格滚动区高度。
+ * 普通模式：扣掉上方系统概览/扫描控制/进度卡的高度；全屏模式：只扣卡片标题栏。
+ */
+export const tableBodyHeight = (maximized: boolean | undefined, extraOffset = 0): string => {
+	const base = maximized ? 150 : 520
+	return `max(220px, calc(100vh - ${base + extraOffset}px))`
+}
+

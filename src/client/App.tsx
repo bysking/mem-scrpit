@@ -1,12 +1,13 @@
 import React from 'react'
 import { App as AntApp, Button, Card, Empty, Input, Segmented, Space, Tag, Tooltip, Typography } from 'antd'
 import {
+	CompressOutlined,
+	DeleteOutlined,
+	ExpandOutlined,
+	ExportOutlined,
 	FolderOpenOutlined,
 	ScanOutlined,
-	SettingOutlined,
 	StopOutlined,
-	DeleteOutlined,
-	ExportOutlined,
 } from '@ant-design/icons'
 import type { ProgressPayload, ScanResult, SysInfo, TrashEntry, TreeNodeData } from '../shared/types'
 import { api, openWs, type WsMessage, type WsStatus } from './lib/api'
@@ -88,6 +89,8 @@ const App: React.FC = () => {
 	const [running, setRunning] = React.useState(false)
 	const [progress, setProgress] = React.useState<ProgressPayload | null>(null)
 	const [result, setResult] = React.useState<ScanResult | null>(null)
+	// 每次扫描递增，用于区分「新结果」与「删除后原地更新」（后者不能重置展开/滚动）
+	const [scanId, setScanId] = React.useState(0)
 
 	const [treeSel, setTreeSel] = React.useState<React.Key[]>([])
 	const [treeRows, setTreeRows] = React.useState<TreeRow[]>([])
@@ -98,6 +101,10 @@ const App: React.FC = () => {
 
 	const [wsStatus, setWsStatus] = React.useState<WsStatus>('connecting')
 	const [tab, setTab] = React.useState<'tree' | 'files' | 'trash'>('tree')
+	// 结果区全屏（只留结果表格，隐藏其它控制区）
+	const [maximized, setMaximized] = React.useState(false)
+	// 大文件表每页条数，0 = 全部（虚拟滚动）
+	const [filePageSize, setFilePageSize] = React.useState(50)
 
 	const wsRef = React.useRef<ReturnType<typeof openWs> | null>(null)
 	const jobRef = React.useRef<string | null>(null)
@@ -128,6 +135,16 @@ const App: React.FC = () => {
 		loadTrash()
 	}, [loadSys, loadTrash])
 
+	// Esc 退出全屏
+	React.useEffect(() => {
+		if (!maximized) return
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') setMaximized(false)
+		}
+		window.addEventListener('keydown', onKey)
+		return () => window.removeEventListener('keydown', onKey)
+	}, [maximized])
+
 	// ---------- WebSocket ----------
 	React.useEffect(() => {
 		const ws = openWs(
@@ -140,6 +157,7 @@ const App: React.FC = () => {
 					setProgress(null)
 					setRunning(false)
 					setResult(msg.payload)
+					setScanId((n) => n + 1)
 					setTreeSel([])
 					setFileSel([])
 					setTab('tree')
@@ -484,6 +502,7 @@ const App: React.FC = () => {
 			{result ? (
 				<Card
 					size="small"
+					style={maximized ? { position: 'fixed', inset: 0, zIndex: 100, overflow: 'auto', borderRadius: 0 } : undefined}
 					title={
 						<Space>
 							<span>扫描结果</span>
@@ -506,16 +525,26 @@ const App: React.FC = () => {
 						</Space>
 					}
 					extra={
-						<Segmented
-							size="small"
-							value={tab}
-							onChange={(v) => setTab(v as typeof tab)}
-							options={[
-								{ label: '目录树', value: 'tree' },
-								{ label: `大文件 ${result.topFiles.length}`, value: 'files' },
-								{ label: `废纸篓 ${trash.length}`, value: 'trash' },
-							]}
-						/>
+						<Space size={8}>
+							<Segmented
+								size="small"
+								value={tab}
+								onChange={(v) => setTab(v as typeof tab)}
+								options={[
+									{ label: '目录树', value: 'tree' },
+									{ label: `大文件 ${result.topFiles.length}`, value: 'files' },
+									{ label: `废纸篓 ${trash.length}`, value: 'trash' },
+								]}
+							/>
+							<Tooltip title={maximized ? '退出全屏（Esc）' : '全屏查看'}>
+								<Button
+									size="small"
+									type="text"
+									icon={maximized ? <CompressOutlined /> : <ExpandOutlined />}
+									onClick={() => setMaximized((v) => !v)}
+								/>
+							</Tooltip>
+						</Space>
 					}
 					styles={{ body: { padding: 0 } }}
 				>
@@ -556,6 +585,8 @@ const App: React.FC = () => {
 							<DirectoryTreeTable
 								roots={roots}
 								home={sys?.home ?? ''}
+								scanId={`${scanId}`}
+								maximized={maximized}
 								selectedKeys={treeSel}
 								onSelect={(keys, rows) => {
 									setTreeSel(keys)
@@ -575,6 +606,10 @@ const App: React.FC = () => {
 							onTrash={confirmTrash}
 							onReveal={reveal}
 							busy={busy}
+							maximized={maximized}
+							onToggleMaximize={() => setMaximized((v) => !v)}
+							pageSize={filePageSize}
+							onPageSizeChange={setFilePageSize}
 						/>
 					)}
 

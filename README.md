@@ -36,7 +36,9 @@ bun run scan /Applications /private/var --depth 8
 | 多线程扫描 | 主线程先按子目录把扫描目标拆成互不重叠的叶子任务（约 `CPU × 4` 个），再交给 `Worker` 池并行跑，大目录也能吃满多核 |
 | 大小口径 | 用 `st_blocks × 512` 统计**磁盘实际占用**，与 `du` 结果一致（不是文件逻辑大小） |
 | 目录大小统计 | 树形表格显示每层递归大小、文件数，带相对根目录的占比条；可排序、可勾选 |
-| 大文件排行 | 全局保留最大的 N 个文件（默认 500），按大小排序 |
+| 大文件排行 | 全局保留最大的 N 个文件（默认 500），按大小排序；分页可选 20/50/100/全部（全部为一次性渲染，适合全屏翻阅） |
+| 全屏查看 | 结果卡片可全屏（`Esc` 或卡片右上角按钮退出），表格滚动区随视口高度自适应，目录树和大文件表都支持 |
+| 删除后保持视图 | 删除条目后原地更新结果（不重扫、不重置展开、不跳页），滚动条位置会恢复到删除前的位置 |
 | 实时进度 | WebSocket 每 250ms 推送一次：已完成任务数、扫描字节数、文件数、当前正在扫的路径 |
 | 可取消 | `SharedArrayBuffer` 取消标志，worker 在同步 DFS 里也能立刻停下，已扫完的部分保留 |
 | 目录/文件选择 | 调用 macOS 原生 `osascript choose folder / choose file`；也可手输路径或点常用位置 |
@@ -71,6 +73,7 @@ src/
   client/
     App.tsx        主界面与状态编排
     components/    系统概览 / 实时进度 / 目录树表 / 大文件表 / 废纸篓面板
+    lib/           格式化、API/WS 客户端、表格滚动位置记忆(useTableScrollMemory)
 scripts/
   build.ts         Bun.build 打包（CSS 与 JS 分离命名）
   e2e.ts           WS 端到端冒烟测试
@@ -113,3 +116,25 @@ UI 里的「常用位置」标签一键加入：`~/Library`、`~/Library/Caches`
 - 不跟随符号链接（避免环和重复统计）；`限同卷` 打开时跳过其它设备的子目录。
 - 权限不足的目录会被跳过并计入「读取失败」，扫 `/private/var`、`/Library` 时建议直接用 `sudo bun run start`。
 - APFS 本地快照会计入「系统数据」，回收：`sudo tmutil thinlocalsnapshots / 20 4`。
+
+## 全屏与滚动保持的实现
+
+**全屏**：结果卡片的 `Card` 在 `maximized` 时切到 `position: fixed; inset: 0`，表格滚动区高度由 `tableBodyHeight(maximized, extra)` 计算：
+
+- 普通模式 `max(220px, 100vh - 520px)`（扣掉上方系统概览 + 扫描控制 + 进度卡）
+- 全屏模式 `max(220px, 100vh - 150px)`（只扣卡片标题栏）
+- 有选中工具栏 / 有分页器时再额外扣 40~50px
+
+`Esc` 与卡片右上角按钮都能退出；`Tab` 到「大文件」页时该卡片内也有一个全屏按钮。
+
+**滚动保持**：`lib/useTableScroll.ts` 里的 `useTableScrollMemory(wrapRef, dataKey, layoutKey)`：
+
+1. 在 `.ant-table-body` 上监听 `scroll`，把最新 `scrollTop` 存进 ref；
+2. `dataKey`（行数）或 `layoutKey`（全屏开关 / 每页条数）变化后，在 layout 阶段、下一帧、120ms 后各回填一次 —— 因为删除后数据变短时浏览器会把 `scrollTop` 夹到新的最大值，antd 重排也可能清零。
+
+配合两个「不要重置」的细节：
+
+- 目录树的展开状态只依赖 `scanId`（每次新扫描 +1），**不**依赖 `rows`，所以删掉一个条目不会把树折叠起来；
+- 大文件表用受控 `current` 页码，删行后页码停在原位而不是跳回第 1 页。
+
+删除后不重扫：`dropPaths()` 在客户端把已成功移走的路径从结果树里剔除，并逐层扣减父节点的 `size/files/dirs`，总计同步减少，所以删完立刻能看到体积变化。
