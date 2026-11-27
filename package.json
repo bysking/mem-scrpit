@@ -1,6 +1,6 @@
 {
   "name": "@bysking/disk-sweeper",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "本地磁盘扫描 / 清理工具：多线程扫描目录大小、可视化大文件、删除进废纸篓可还原。npx 一行启动。",
   "type": "module",
   "bin": {

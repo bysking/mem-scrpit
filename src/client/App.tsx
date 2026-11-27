@@ -9,7 +9,7 @@ import {
 	ScanOutlined,
 	StopOutlined,
 } from '@ant-design/icons'
-import type { ProgressPayload, ScanResult, SysInfo, TrashEntry, TreeNodeData } from '../shared/types'
+import type { ProgressPayload, ScanResult, SysInfo, TrashEntry, TrashProgressPayload, TreeNodeData } from '../shared/types'
 import { api, openEvents, type WsMessage, type WsStatus } from './lib/api'
 import { humanCount, humanDuration, humanSize, tildify, trimPath } from './lib/format'
 import SystemOverview from './components/SystemOverview'
@@ -18,6 +18,7 @@ import DirectoryTreeTable, { type TreeRow } from './components/DirectoryTreeTabl
 import TopFilesTable from './components/TopFilesTable'
 import Disclaimer, { type ProtectionRules } from './components/Disclaimer'
 import TrashPanel from './components/TrashPanel'
+import TrashProgressBar from './components/TrashProgressBar'
 
 /**
  * 从扫描结果里剔除已删除的路径，并把父节点、总计同步扣减。
@@ -98,9 +99,14 @@ const App: React.FC = () => {
 	const [fileSel, setFileSel] = React.useState<string[]>([])
 
 	const [trash, setTrash] = React.useState<TrashEntry[]>([])
+	/** 服务端返回的废纸篓目录（/api/trash 直接给，不再顺带跑一次 collectSysInfo） */
+	const [trashDir, setTrashDir] = React.useState<string | undefined>(undefined)
 	// 服务端返回的受保护路径清单（用于页面底部免责声明展示）
 	const [protection, setProtection] = React.useState<ProtectionRules | null>(null)
+	/** 是否有废纸篓批量操作正在进行（本地乐观态，点下去立刻生效） */
 	const [busy, setBusy] = React.useState(false)
+	/** 批量操作的实时进度（服务端 SSE 推来，字节级） */
+	const [trashProgress, setTrashProgress] = React.useState<TrashProgressPayload | null>(null)
 
 	const [wsStatus, setWsStatus] = React.useState<WsStatus>('connecting')
 	const [tab, setTab] = React.useState<'tree' | 'files' | 'trash'>('tree')
@@ -126,13 +132,39 @@ const App: React.FC = () => {
 		}
 	}, [message])
 
+	/**
+	 * 拉取废纸篓列表。
+	 *
+	 * 竞态守卫：删除/还原过程中会有多次 trashChanged 触发刷新，而 /api/trash 的
+	 * 响应顺序不保证 —— 慢的旧请求如果后到，就会把新结果覆盖回去，用户看到的现象
+	 * 正是「删完了数字又变回来 / 更新很慢」。用递增序号只接受最后一次请求的结果。
+	 */
+	const trashReqSeq = React.useRef(0)
 	const loadTrash = React.useCallback(async () => {
+		const seq = ++trashReqSeq.current
 		try {
 			const r = await api.trash()
+			if (seq !== trashReqSeq.current) return // 有更新的请求在飞，丢弃这次结果
 			setTrash(r.items)
+			if (r.trashDir) setTrashDir(r.trashDir)
 		} catch {
 			/* 静默 */
 		}
+	}, [])
+
+	/**
+	 * 本地即时剪枝：SSE 告知某条目已经处理完，直接从列表里摘掉。
+	 * 这样用户点「彻底删除」后能立刻看到那一行消失，而不是等下一次全量刷新。
+	 */
+	const pruneTrashEntry = React.useCallback((id: string) => {
+		setTrash((prev) => (prev.some((i) => i.id === id) ? prev.filter((i) => i.id !== id) : prev))
+	}, [])
+
+	/** 单条大小后台算完：按 id 增量更新，不重拉整表 */
+	const patchTrashSize = React.useCallback((id: string, size: number, sizeKnown: boolean) => {
+		setTrash((prev) =>
+			prev.some((i) => i.id === id) ? prev.map((i) => (i.id === id ? { ...i, size, sizeKnown } : i)) : prev,
+		)
 	}, [])
 
 	React.useEffect(() => {
@@ -178,15 +210,31 @@ const App: React.FC = () => {
 							`扫描完成：${humanSize(s.totalSize)} / ${humanCount(s.totalFiles)} 个文件，用时 ${humanDuration(s.elapsedMs)}`,
 						)
 					}
+				} else if (msg.type === 'trashProgress') {
+					setTrashProgress(msg.payload)
+					// 完成后保留结果条一小会儿再自动淡出，让用户能看见「删完了，共释放多少」
+					if (msg.payload.phase === 'done') {
+						setBusy(false)
+						window.setTimeout(() => setTrashProgress((cur) => (cur?.jobId === msg.payload.jobId ? null : cur)), 4000)
+					}
 				} else if (msg.type === 'trashChanged') {
+					// 带 path 的是「单条已处理完」：先本地剪枝，立刻可见；
+					// 再拉一次全量（由 loadTrash 的序号守卫保证不会被旧响应覆盖）。
+					if (msg.path) {
+						// 条目 id 就是废纸篓目录下的文件名，前端用它做 rowKey
+						const name = msg.path.split(/[\\/]/).pop() ?? ''
+						if (name) pruneTrashEntry(name)
+					}
 					loadTrash()
+				} else if (msg.type === 'trashEntrySize') {
+					patchTrashSize(msg.id, msg.size, msg.sizeKnown)
 				}
 			},
 			setWsStatus,
 		)
 		wsRef.current = ws
 		return () => ws.close()
-	}, [message, loadTrash, loadSys])
+	}, [message, loadTrash, loadSys, pruneTrashEntry, patchTrashSize])
 
 	// ---------- 路径选择 ----------
 	const addPath = (p: string) => {
@@ -255,6 +303,30 @@ const App: React.FC = () => {
 	}
 
 	// ---------- 删除 ----------
+	/**
+	 * 废纸篓批量操作开始时的本地乐观态。
+	 *
+	 * 作用：让「点击 → 第一条 SSE 到达」这段空窗期也有进度条在显示。
+	 * 这是「以为没反应」的核心修复点之一 —— 服务端第一条事件可能要等
+	 * 上百毫秒甚至更久（尤其第一条是目录递归）。
+	 */
+	const beginTrashOp = React.useCallback((op: TrashProgressPayload['op'], paths: string[]) => {
+		setBusy(true)
+		setTrashProgress({
+			jobId: 'local',
+			op,
+			phase: 'start',
+			total: paths.length,
+			done: 0,
+			ok: 0,
+			failed: 0,
+			bytesDone: 0,
+			bytesTotal: 0,
+			current: paths[0],
+			elapsedMs: 0,
+		})
+	}, [])
+
 	const confirmTrash = (targets: string[]) => {
 		if (targets.length === 0) return
 		modal.confirm({
@@ -273,12 +345,14 @@ const App: React.FC = () => {
 			okButtonProps: { danger: true },
 			cancelText: '取消',
 			onOk: async () => {
-				setBusy(true)
+				// 先把乐观态打开：确认框关掉的瞬间就能看到进度条在动，
+				// 不用等服务端第一条 SSE 到达（之前那段空白期正是「以为没反应」的来源）
+				beginTrashOp('trash', targets)
 				try {
 					const r = await api.trashPaths(targets)
 					const ok = r.results.filter((x) => x.ok).length
 					const fail = r.results.filter((x) => !x.ok)
-					if (ok > 0) message.success(`已移入废纸篓 ${ok} 项`)
+					if (ok > 0) message.success(`已移入废纸篓 ${ok} 项${r.bytesDone ? `（${humanSize(r.bytesDone)}）` : ''}`)
 					if (fail.length) {
 						modal.warning({
 							title: `${fail.length} 项未能处理`,
@@ -307,6 +381,8 @@ const App: React.FC = () => {
 					message.error(`删除失败: ${(e as Error).message}`)
 				} finally {
 					setBusy(false)
+					// 服务端会推 phase='done' 让进度条自然收尾；这里兜底清掉本地占位态
+					setTrashProgress((cur) => (cur?.jobId === 'local' ? null : cur))
 				}
 			},
 		})
@@ -528,6 +604,12 @@ const App: React.FC = () => {
 			{/* 进度 */}
 			<LiveScan progress={progress} result={result} running={running} workers={workers} onCancel={cancelScan} />
 
+			{/*
+				废纸篓批量操作进度。放在结果卡片之外、且位于所有 tab 之上：
+				彻底删除大目录时用户可能已经切到别的 tab，进度仍必须可见。
+			*/}
+			<TrashProgressBar progress={trashProgress} pending={busy} />
+
 			{/* 结果 */}
 			{result ? (
 				<Card
@@ -648,15 +730,17 @@ const App: React.FC = () => {
 						<TrashPanel
 							items={trash}
 							busy={busy}
-							trashDir={sys?.trashDir}
+							trashDir={trashDir ?? sys?.trashDir}
 							platform={plat}
 							onRefresh={loadTrash}
 							onRestore={async (list) => {
-								setBusy(true)
+								beginTrashOp('restore', list)
 								try {
 									const r = await api.restore(list)
 									const ok = r.results.filter((x) => x.ok).length
-									message.success(`已还原 ${ok} 项`)
+									const fail = r.results.filter((x) => !x.ok)
+									if (ok > 0) message.success(`已还原 ${ok} 项`)
+									if (fail.length) message.warning(`${fail.length} 项还原失败：${fail[0].message ?? ''}`)
 									loadTrash()
 								} catch (e) {
 									message.error((e as Error).message)
@@ -665,11 +749,19 @@ const App: React.FC = () => {
 								}
 							}}
 							onPurge={async (list) => {
-								setBusy(true)
+								beginTrashOp('purge', list)
 								try {
 									const r = await api.purge(list)
 									const ok = r.results.filter((x) => x.ok).length
-									message.success(`已彻底删除 ${ok} 项`)
+									const fail = r.results.filter((x) => !x.ok)
+									const freed = r.bytesDone ?? 0
+									if (ok > 0) {
+										message.success(`已彻底删除 ${ok} 项${freed > 0 ? `，释放 ${humanSize(freed)}` : ''}`)
+									}
+									if (fail.length) message.warning(`${fail.length} 项未能删除：${fail[0].message ?? ''}`)
+									// 已经删掉了，先剪本地列表，不必等全量刷新回来
+									// （setTrash 是函数式更新，不会与 loadTrash 的结果打架）
+									setTrash((prev) => prev.filter((i) => !list.includes(i.trashPath)))
 									loadTrash()
 									loadSys()
 								} catch (e) {

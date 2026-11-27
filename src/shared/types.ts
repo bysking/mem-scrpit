@@ -99,6 +99,8 @@ export type FileOpResult = {
   ok: boolean
   message?: string
   target?: string
+  /** 这次操作实际释放/搬运的字节数（彻底删除时用于对账） */
+  freed?: number
 }
 
 export type TrashEntry = {
@@ -106,8 +108,43 @@ export type TrashEntry = {
   originalPath: string
   trashPath: string
   size: number
+  /**
+   * size 是否已经算出来。
+   * 废纸篓条目的大小时后台异步统计（大目录递归很慢），
+   * 首次列目录时可能为 false，前端显示「计算中」而不是骗人的 0 B。
+   */
+  sizeKnown: boolean
   isDir: boolean
   trashedAt: number
+}
+
+/** 废纸篓批量操作的类型 */
+export type TrashOpKind = 'trash' | 'restore' | 'purge'
+
+/**
+ * 批量操作的实时进度（server → client，走 SSE）。
+ * 删除大目录是长尾操作，必须能看见「在动」，否则用户会以为没反应。
+ */
+export type TrashProgressPayload = {
+  jobId: string
+  op: TrashOpKind
+  phase: 'start' | 'progress' | 'done'
+  /** 本批要处理的条目总数 */
+  total: number
+  /** 已处理完的条目数 */
+  done: number
+  /** 已完成条目里成功/失败的数量 */
+  ok: number
+  failed: number
+  /** 已处理字节（逐文件累加，用于字节级进度条） */
+  bytesDone: number
+  /** 本批已知的总字节数；0 表示未知（前端退化为条目级百分比） */
+  bytesTotal: number
+  /** 当前正在处理的条目路径 */
+  current?: string
+  elapsedMs: number
+  /** 本批所有条目中最多的失败原因（便于前端直接展示） */
+  lastError?: string
 }
 
 // ---- worker 协议 ----

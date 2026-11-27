@@ -12,10 +12,18 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import type { ScanOptions, ScanResult } from '../shared/types'
+import type { FileOpResult, TrashOpKind, TrashProgressPayload } from '../shared/types'
 import { EventHub } from './events'
 import { startScan, type ScanHandle } from './scanner'
-import { collectSysInfo, listTrash, trashDirFor } from './system'
-import { moveToTrash, pickDirectory, pickFiles, purgeTrashEntry, restoreFromTrash, revealInFinder } from './fsops'
+import { collectSysInfo, getCachedTrashSize, listTrash, trashDirFor } from './system'
+import {
+	moveToTrashAsync,
+	pickDirectory,
+	pickFiles,
+	purgeTrashEntryAsync,
+	restoreFromTrashAsync,
+	revealInFinder,
+} from './fsops'
 import { checkProtected, describeProtection } from './protect'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -65,6 +73,8 @@ const MIME: Record<string, string> = {
 const hub = new EventHub()
 const jobs = new Map<string, ScanHandle>()
 let jobSeq = 0
+/** 废纸篓批量操作的序号（用于把 SSE 进度归到某一次操作） */
+let trashJobSeq = 0
 
 const sendJson = (res: http.ServerResponse, data: unknown, status = 200) => {
 	const body = JSON.stringify(data)
@@ -251,7 +261,23 @@ route('GET', '/api/health', ({ res }) =>
 
 route('GET', '/api/sysinfo', ({ res }) => sendJson(res, collectSysInfo()))
 
-route('GET', '/api/trash', ({ res }) => sendJson(res, { items: listTrash(collectSysInfo().trashDir) }))
+/**
+ * 废纸篓列表。
+ *
+ * 之前这里调 `collectSysInfo()` 只为拿一个 trashDir —— 那里面会跑 ps / df / sysctl /
+ * tmutil（macOS 上 tmutil listlocalsnapshots 常常要 1~3 秒），再对每个条目递归 duSize。
+ * 结果就是「废纸篓 tab 上的汇总数字迟迟不更新」。
+ * 现在：只取 trashDir，条目大小走缓存 + 后台补算，补完再推 `trashSize` 事件。
+ */
+route('GET', '/api/trash', ({ res }) => {
+	const trashDir = trashDirFor(os.homedir())
+	const items = listTrash(trashDir, 200, {
+		warm: true,
+		// 单条大小算完就推一次，前端按 id 增量更新（不重新拉整表）
+		onSize: (entry) => hub.broadcast('trashEntrySize', { id: entry.id, size: entry.size, sizeKnown: true }),
+	})
+	sendJson(res, { items, trashDir })
+})
 
 route('POST', '/api/pick/directory', async ({ res, body }) => {
 	const b = await body()
@@ -315,20 +341,98 @@ route('GET', '/api/protection', ({ res }) =>
 	}),
 )
 
-const trashRoute = (fn: (p: string) => import('../shared/types').FileOpResult) => async ({ res, body }: {
-	res: http.ServerResponse
-	body: () => Promise<Record<string, unknown>>
-}) => {
-	const b = await body()
-	const paths = Array.isArray(b.paths) ? (b.paths as string[]).map(String) : []
-	const results = paths.map(fn)
-	hub.broadcast('trashChanged', { count: results.filter((r) => r.ok).length })
-	sendJson(res, { results })
-}
+/**
+ * 废纸篓批量操作（删除 / 还原 / 彻底删除）。
+ *
+ * 关键设计：
+ *  * 逐条串行处理，每条前后都通过 SSE 推 `trashProgress`，字节级累加。
+ *    之前的实现是「整批做完才广播一次 trashChanged」，删大目录时前端完全无感。
+ *  * 每条处理完立刻广播 `trashChanged` + 该条目结果，前端可以把列表对应项
+ *    立即剪掉（不必等下一次 /api/trash 全量刷新）。
+ *  * 进度推送做 200ms 节流，避免几万文件的删除把 SSE 打成洪水。
+ */
+const trashOpRunner = (op: TrashOpKind, fn: (p: string, onProgress?: (delta: number, current: string) => void) => Promise<FileOpResult>) =>
+	async ({ res, body }: {
+		res: http.ServerResponse
+		body: () => Promise<Record<string, unknown>>
+	}) => {
+		const b = await body()
+		const paths = Array.isArray(b.paths) ? (b.paths as string[]).map(String) : []
+		if (paths.length === 0) {
+			sendJson(res, { results: [] })
+			return
+		}
 
-route('POST', '/api/ops/trash', trashRoute(moveToTrash))
-route('POST', '/api/ops/restore', trashRoute(restoreFromTrash))
-route('POST', '/api/ops/purge', trashRoute(purgeTrashEntry))
+		const jobId = `trash-${++trashJobSeq}`
+		const startedAt = Date.now()
+		let done = 0
+		let okCount = 0
+		let failedCount = 0
+		let bytesDone = 0
+		let lastError: string | undefined
+		let current = paths[0]
+		let lastEmit = 0
+
+		// 进度条分母：只查内存缓存，不 readdir、不 du。
+		// 查不到（首次访问 / 刚移入还没补算完）就当 0，前端退化为条目级百分比。
+		const bytesTotal = paths.reduce((s, p) => s + getCachedTrashSize(p), 0)
+
+		const emit = (phase: TrashProgressPayload['phase'], force: boolean) => {
+			if (!force && Date.now() - lastEmit < 200) return
+			lastEmit = Date.now()
+			const payload: TrashProgressPayload = {
+				jobId,
+				op,
+				phase,
+				total: paths.length,
+				done,
+				ok: okCount,
+				failed: failedCount,
+				bytesDone,
+				bytesTotal,
+				current,
+				elapsedMs: Date.now() - startedAt,
+				lastError,
+			}
+			hub.broadcast('trashProgress', { payload })
+		}
+
+		emit('start', true)
+
+		const results: FileOpResult[] = []
+		for (const p of paths) {
+			current = p
+			emit('progress', true)
+			try {
+				const r = await fn(p, (delta) => {
+					if (delta > 0) bytesDone += delta
+					emit('progress', false)
+				})
+				results.push(r)
+				if (r.ok) okCount++
+				else {
+					failedCount++
+					if (!lastError && r.message) lastError = r.message
+				}
+			} catch (e) {
+				failedCount++
+				const msg = (e as Error).message
+				if (!lastError) lastError = msg
+				results.push({ path: p, ok: false, message: msg })
+			}
+			done++
+			// 单条完成即广播：前端可以立刻把这一项从列表里拿掉
+			hub.broadcast('trashChanged', { count: 1, op, path: p, ok: results[results.length - 1].ok })
+			emit('progress', true)
+		}
+
+		emit('done', true)
+		sendJson(res, { results, jobId, bytesDone })
+	}
+
+route('POST', '/api/ops/trash', trashOpRunner('trash', moveToTrashAsync))
+route('POST', '/api/ops/restore', trashOpRunner('restore', restoreFromTrashAsync))
+route('POST', '/api/ops/purge', trashOpRunner('purge', purgeTrashEntryAsync))
 
 route('POST', '/api/ops/reveal', async ({ res, body }) => {
 	const b = await body()

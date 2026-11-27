@@ -1,6 +1,6 @@
 import React from 'react'
 import { Button, Card, Empty, Popconfirm, Space, Table, Tag, Tooltip, Typography } from 'antd'
-import { DeleteOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
+import { DeleteOutlined, LoadingOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
 import type { TrashEntry } from '../../shared/types'
 import { compactSize, shortPath } from '../lib/format'
 
@@ -25,6 +25,17 @@ const TrashPanel: React.FC<Props> = ({ items, trashDir, platform, onRefresh, onR
 	const isWin = platform === 'win32'
 	const title = isWin ? '废纸篓（本工具管理）' : '废纸篓'
 
+	// 有些条目的大小还在后台统计（size = -1），此时总计只能给出「已知部分」，
+	// 不能显示成 0 B 让人以为废纸篓是空的
+	const unknownCount = items.filter((i) => !i.sizeKnown).length
+	const knownSize = items.reduce((s, i) => s + Math.max(0, i.size), 0)
+	const totalLabel = unknownCount > 0 ? `${compactSize(knownSize)}…` : compactSize(knownSize)
+
+	// 已选中的条目里有多少还没算完大小（彻底删除确认框据此提示）
+	const selectedRows = shown.filter((i) => selected.includes(i.id))
+	const selectedUnknown = selectedRows.filter((i) => !i.sizeKnown).length
+	const selectedSize = selectedRows.reduce((s, i) => s + Math.max(0, i.size), 0)
+
 	return (
 		<Card
 			size="small"
@@ -34,9 +45,12 @@ const TrashPanel: React.FC<Props> = ({ items, trashDir, platform, onRefresh, onR
 					<Tag variant="filled" color="default">
 						{items.length}
 					</Tag>
-					<Tag variant="filled" color="gold">
-						{compactSize(items.reduce((s, i) => s + i.size, 0))}
-					</Tag>
+					<Tooltip title={unknownCount > 0 ? `还有 ${unknownCount} 项大小在统计中` : undefined}>
+						<Tag variant="filled" color="gold">
+							{totalLabel}
+							{unknownCount > 0 && <LoadingOutlined spin style={{ marginLeft: 4 }} />}
+						</Tag>
+					</Tooltip>
 					{isWin && trashDir && (
 						<Tooltip title={trashDir}>
 							<Tag variant="filled" color="blue" style={{ fontSize: 10 }}>
@@ -48,7 +62,7 @@ const TrashPanel: React.FC<Props> = ({ items, trashDir, platform, onRefresh, onR
 			}
 			extra={
 				<Space>
-					<Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh}>
+					<Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={busy}>
 						刷新
 					</Button>
 				</Space>
@@ -106,7 +120,17 @@ const TrashPanel: React.FC<Props> = ({ items, trashDir, platform, onRefresh, onR
 								dataIndex: 'size',
 								width: 92,
 								align: 'right' as const,
-								render: (s: number) => compactSize(s),
+								render: (s: number, row: TrashEntry) =>
+									row.sizeKnown && s >= 0 ? (
+										compactSize(s)
+									) : (
+										<Tooltip title="大小在后台统计中（大目录递归较慢）">
+											<Typography.Text type="secondary" style={{ fontSize: 11 }}>
+												<LoadingOutlined spin style={{ marginRight: 4 }} />
+												计算中
+											</Typography.Text>
+										</Tooltip>
+									),
 							},
 							{
 								title: '',
@@ -123,11 +147,32 @@ const TrashPanel: React.FC<Props> = ({ items, trashDir, platform, onRefresh, onR
 				</>
 			)}
 			{selected.length > 0 && (
-				<div style={{ padding: 10, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+				<div
+					style={{
+						padding: 10,
+						borderTop: '1px solid rgba(255,255,255,0.08)',
+						display: 'flex',
+						justifyContent: 'space-between',
+						alignItems: 'center',
+					}}
+				>
+					<Typography.Text style={{ fontSize: 12 }} type="secondary">
+						已选 {selected.length} 项 · 已知大小 {compactSize(selectedSize)}
+						{selectedUnknown > 0 && ` · ${selectedUnknown} 项仍在统计中`}
+					</Typography.Text>
 					<Space>
 						<Popconfirm
 							title={`彻底删除 ${selected.length} 项？`}
-							description="不可恢复，请确认"
+							description={
+								<Space direction="vertical" size={2} style={{ fontSize: 12 }}>
+									<Typography.Text style={{ fontSize: 12 }}>不可恢复，请确认</Typography.Text>
+									{unknownCount > 0 && selectedUnknown > 0 && (
+										<Typography.Text type="secondary" style={{ fontSize: 12 }}>
+											其中 {selectedUnknown} 项大小仍在统计中，实际释放量可能更多
+										</Typography.Text>
+									)}
+								</Space>
+							}
 							onConfirm={() => {
 								const paths = shown.filter((i) => selected.includes(i.id)).map((i) => i.trashPath)
 								onPurge(paths)

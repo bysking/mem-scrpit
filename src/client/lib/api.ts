@@ -1,4 +1,13 @@
-import type { FileOpResult, ProgressPayload, ScanOptions, ScanResult, SysInfo, TrashEntry } from '../../shared/types'
+import type {
+	FileOpResult,
+	ProgressPayload,
+	ScanOptions,
+	ScanResult,
+	SysInfo,
+	TrashEntry,
+	TrashOpKind,
+	TrashProgressPayload,
+} from '../../shared/types'
 
 async function post<T>(url: string, body: unknown): Promise<T> {
 	const res = await fetch(url, {
@@ -18,6 +27,15 @@ async function get<T>(url: string): Promise<T> {
 	return json as T
 }
 
+/** 批量废纸篓操作的响应体 */
+export type TrashOpResponse = {
+	results: FileOpResult[]
+	/** 服务端分配的批次号，与 SSE 的 trashProgress.jobId 对应 */
+	jobId?: string
+	/** 本批实际释放/搬运的字节数 */
+	bytesDone?: number
+}
+
 export const api = {
 	sysinfo: () => get<SysInfo>('/api/sysinfo'),
 	/** 受保护路径清单（页面底部免责声明展示用） */
@@ -25,7 +43,7 @@ export const api = {
 		get<{ platform: string; rules: { system: string[]; volume: string[]; userCritical: string[]; recycle: string[] } }>(
 			'/api/protection',
 		),
-	trash: () => get<{ items: TrashEntry[] }>('/api/trash'),
+	trash: () => get<{ items: TrashEntry[]; trashDir: string }>('/api/trash'),
 	pickDirectory: (prompt?: string) =>
 		post<{ path: string | null; cancelled: boolean; error?: string }>('/api/pick/directory', { prompt }),
 	pickFiles: (prompt?: string) =>
@@ -34,9 +52,10 @@ export const api = {
 	cancel: (jobId: string) => post<{ ok: boolean }>('/api/cancel', { jobId }),
 	guard: (paths: string[]) =>
 		post<{ results: Array<{ path: string; reason: string | null }> }>('/api/ops/guard', { paths }),
-	trashPaths: (paths: string[]) => post<{ results: FileOpResult[] }>('/api/ops/trash', { paths }),
-	restore: (paths: string[]) => post<{ results: FileOpResult[] }>('/api/ops/restore', { paths }),
-	purge: (paths: string[]) => post<{ results: FileOpResult[] }>('/api/ops/purge', { paths }),
+	/** 批量操作的统一返回：results 是逐项结果，bytesDone 是本批实际释放/搬运的字节 */
+	trashPaths: (paths: string[]) => post<TrashOpResponse>('/api/ops/trash', { paths }),
+	restore: (paths: string[]) => post<TrashOpResponse>('/api/ops/restore', { paths }),
+	purge: (paths: string[]) => post<TrashOpResponse>('/api/ops/purge', { paths }),
 	reveal: (path: string) => post<FileOpResult>('/api/ops/reveal', { path }),
 }
 
@@ -45,7 +64,12 @@ export type WsMessage =
 	| { type: 'hello'; home: string; cwd: string }
 	| { type: 'progress'; jobId: string; payload: ProgressPayload }
 	| { type: 'done'; jobId: string; payload: ScanResult }
-	| { type: 'trashChanged'; count?: number }
+	/** 废纸篓条目发生变化：path 是刚处理完的那一项（前端可据此即时剪枝） */
+	| { type: 'trashChanged'; count?: number; op?: TrashOpKind; path?: string; ok?: boolean }
+	/** 批量操作进度（删除/还原/彻底删除），字节级 */
+	| { type: 'trashProgress'; payload: TrashProgressPayload }
+	/** 单条废纸篓条目大小补算完成 */
+	| { type: 'trashEntrySize'; id: string; size: number; sizeKnown: boolean }
 
 export type WsStatus = 'connecting' | 'open' | 'closed' | 'error'
 
@@ -80,7 +104,7 @@ export function openEvents(onMessage: (m: WsMessage) => void, onStatus: (s: WsSt
 				}
 			})
 		}
-		for (const t of ['hello', 'progress', 'done', 'trashChanged']) bind(t)
+		for (const t of ['hello', 'progress', 'done', 'trashChanged', 'trashProgress', 'trashEntrySize']) bind(t)
 	}
 
 	connect()
