@@ -1,0 +1,44 @@
+/*
+ * 目录树表格的布局修正（只在 .dir-tree-table 上生效）
+ *
+ * 背景：antd 的树形展开单元格（ant-table-cell-with-append）里，
+ * 「缩进 span」和「展开箭头」都是 float: left，而右侧名称是 inline-flex。
+ * float 与行内元素混排时，只要 缩进 + 箭头 + 文字 超出单元格内宽，
+ * inline-flex 就会被挤到下一个 line box（也就是 float 下方），表现为
+ * 箭头在一行、目录名换到下一行，行高也从 38px 变 58px。
+ * 缩进越深越容易触发，所以大目录树里特别明显。
+ *
+ * 这里把这一格改成 flex，箭头与名称变成同一行的 flex item，永不换行。
+ *
+ * 选择器都带 #root 前缀：antd 的样式由 cssinjs 在运行时插到 <head> 末尾，
+ * 同优先级时后插入的 antd 会赢，所以必须靠 specificity 压过去。
+ */
+
+#root .dir-tree-table .ant-table-cell-with-append {
+	display: flex;
+	align-items: center;
+}
+
+#root .dir-tree-table .ant-table-cell-with-append > .ant-table-row-indent,
+#root .dir-tree-table .ant-table-cell-with-append > .ant-table-row-expand-icon {
+	/* 取消 antd 的浮动布局，改为 flex item */
+	float: none;
+	/* antd 用 margin-top 在 float 布局里做视觉垂直居中，flex 下由 align-items 负责 */
+	margin-top: 0;
+}
+
+#root .dir-tree-table .ant-table-cell-with-append > .ant-table-row-indent {
+	/* antd 原本 height: 1px 只是为了让 float 不撑高，flex 下没有意义 */
+	height: auto;
+	flex: none;
+}
+
+#root .dir-tree-table .ant-table-cell-with-append > .ant-table-row-expand-icon {
+	flex: none;
+}
+
+#root .dir-tree-table .ant-table-cell-with-append .dir-tree-name {
+	/* 名称容器占满剩余宽度，并允许收缩，这样内部文字才能正确省略而不是换行 */
+	flex: 1 1 auto;
+	min-width: 0;
+}

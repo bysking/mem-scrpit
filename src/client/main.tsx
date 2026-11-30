@@ -2,6 +2,7 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConfigProvider, App as AntApp, theme } from 'antd'
 import 'antd/dist/reset.css'
+import './styles/tree-table.css'
 import App from './App'
 
 const root = createRoot(document.getElementById('root')!)
